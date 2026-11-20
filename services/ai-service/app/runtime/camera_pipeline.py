@@ -15,6 +15,8 @@ import uuid
 from collections import deque
 from typing import Callable, Deque, List, Optional
 
+import cv2
+
 log = logging.getLogger("swiftletcare.ai.camera_pipeline")
 
 from app.config import RuntimeCameraConfig
@@ -114,8 +116,33 @@ class CameraPipeline:
         # FPS rolling window (wall-clock or packet timestamp deltas)
         self._frame_times: Deque[float] = deque(maxlen=30)
 
+        # Latest JPEG frame cache for MJPEG live streaming (throttled to ~12 FPS)
+        self._jpeg_lock = threading.Lock()
+        self._latest_jpeg: Optional[bytes] = None
+        self._last_jpeg_ts: float = 0.0
+        self._jpeg_min_interval: float = 1.0 / 12.0
+
         # Emit initial STARTING status
         self._emit_status()
+
+    def get_latest_jpeg(self) -> Optional[bytes]:
+        """Return the most recent JPEG-encoded frame bytes (thread-safe)."""
+        with self._jpeg_lock:
+            return self._latest_jpeg
+
+    def _update_latest_jpeg(self, frame) -> None:
+        now = time.monotonic()
+        if (now - self._last_jpeg_ts) < self._jpeg_min_interval:
+            return
+        try:
+            ok, encoded = cv2.imencode(".jpg", frame)
+            if ok:
+                jpeg_bytes = encoded.tobytes()
+                with self._jpeg_lock:
+                    self._latest_jpeg = jpeg_bytes
+                    self._last_jpeg_ts = now
+        except Exception:
+            pass
 
     @property
     def camera_id(self) -> str:
@@ -460,6 +487,9 @@ class CameraPipeline:
         if prev_status != self._status or self._processed_frames == 1:
             self._emit_status(updated_at=captured_at)
 
+        # Sync latest JPEG right before emitting DetectionResult so video frame & bbox stay aligned
+        self._update_latest_jpeg(cleaned_img)
+
         # 7. Produce & emit canonical DetectionResult
         canonical_detections = [
             self.adapt_detection(d) for d in (tracked_swiftlets + others)
@@ -533,6 +563,8 @@ class CameraPipeline:
 
     def close(self) -> CameraRuntimeStatus:
         """Close the frame source and transition ONLINE/DEGRADED/STARTING -> OFFLINE."""
+        with self._jpeg_lock:
+            self._latest_jpeg = None
         if self._source is not None:
             try:
                 self._source.close()

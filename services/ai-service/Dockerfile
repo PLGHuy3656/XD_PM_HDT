@@ -22,7 +22,8 @@ COPY services/ai-service/demo ./demo
 COPY services/ai-service/eval ./eval
 COPY services/ai-service/.env.example ./.env.example
 
-ENV AI_LOAD_CONFIGURED_CAMERAS=true \
+ENV PYTHONPATH="/app:/ai-pipeline/src" \
+    AI_LOAD_CONFIGURED_CAMERAS=true \
     RABBITMQ_ENABLED=true \
     AI_RUNTIME_INTERNAL_ENABLED=false \
     AI_CAMERA_CONTROL_REQUIRE_AUTH=true

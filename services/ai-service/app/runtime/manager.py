@@ -59,6 +59,18 @@ class LockedDetector(BaseDetector):
         with self._lock:
             return self.inner.detect(image)
 
+    def set_strict_mode(self, strict: bool) -> None:
+        fn = getattr(self.inner, "set_strict_mode", None)
+        if fn:
+            with self._lock:
+                fn(strict)
+
+    def reset(self) -> None:
+        fn = getattr(self.inner, "reset", None)
+        if fn:
+            with self._lock:
+                fn()
+
     def warmup(self):
         fn = getattr(self.inner, "warmup", None)
         if fn:
@@ -220,6 +232,9 @@ class AIRuntimeManager:
         self.degraded_fps_threshold = degraded_fps_threshold
         self._pipelines: Dict[str, CameraPipeline] = {}
         self._threads: Dict[str, threading.Thread] = {}
+        self._model_cache: Dict[str, BaseDetector] = {}
+        self._push_frame_lock = threading.Lock()
+        self._push_frame_seq: Dict[str, int] = {}
 
     @classmethod
     def from_yaml(
@@ -268,15 +283,17 @@ class AIRuntimeManager:
 
         m_cfg = self.cfg.get("model", {})
         model_path = resolve_path(m_cfg.get("path", "models/best.pt"), self.base_dir)
+        from app.runtime.detection_guard import EnhancedYoloDetector
+
         raw_detector = YoloDetector(
             model_path=model_path,
             imgsz=int(m_cfg.get("imgsz", 640)),
             device=str(m_cfg.get("device", "auto")),
             half=bool(m_cfg.get("half", False)),
-            min_conf=float(m_cfg.get("min_conf", 0.15)),
+            min_conf=float(m_cfg.get("min_conf", 0.20)),
             iou=float(m_cfg.get("iou", 0.5)),
         )
-        self._shared_detector = LockedDetector(raw_detector)
+        self._shared_detector = LockedDetector(EnhancedYoloDetector(raw_detector))
         return self._shared_detector
 
     def _get_or_create_snapshot_store(self) -> SnapshotStore:
@@ -507,6 +524,73 @@ class AIRuntimeManager:
             results[cid] = self._pipelines[cid].run(max_frames=max_frames)
         return results
 
+    def set_camera_strict(self, camera_id: str, strict: bool) -> bool:
+        """Toggle live strict anti-noise filter mode on a camera pipeline's detector."""
+        pipeline = self._pipelines.get(camera_id)
+        if pipeline is not None and hasattr(pipeline.detector, "set_strict_mode"):
+            pipeline.detector.set_strict_mode(strict)
+            return True
+        return False
+
+    def push_frame(
+        self,
+        camera_id: str,
+        image: np.ndarray,
+        farm_id: Optional[str] = None,
+        zone_id: Optional[str] = None,
+        model_path: Optional[str | Path] = None,
+        strict: bool = False,
+    ) -> Optional[DetectionResult]:
+        """Push a single decoded frame (e.g., browser webcam) into CameraPipeline."""
+        with self._push_frame_lock:
+            pipeline = self._pipelines.get(camera_id)
+            if pipeline is None:
+                det: Optional[BaseDetector] = None
+                if model_path is not None:
+                    m_cfg = self.cfg.get("model", {})
+                    mp = Path(str(model_path))
+                    resolved_model = (
+                        str(mp.resolve()) if mp.exists() else resolve_path(str(model_path), self.base_dir)
+                    )
+                    det = self._model_cache.get(resolved_model)
+                    if det is None:
+                        from app.runtime.detection_guard import EnhancedYoloDetector
+
+                        raw_det = YoloDetector(
+                            model_path=resolved_model,
+                            imgsz=int(m_cfg.get("imgsz", 640)),
+                            device=str(m_cfg.get("device", "auto")),
+                            half=bool(m_cfg.get("half", False)),
+                            min_conf=float(m_cfg.get("min_conf", 0.20)),
+                            iou=float(m_cfg.get("iou", 0.5)),
+                        )
+                        det = LockedDetector(EnhancedYoloDetector(raw_det))
+                        self._model_cache[resolved_model] = det
+                    elif hasattr(det, "reset"):
+                        det.reset()
+                cam_cfg = RuntimeCameraConfig(
+                    camera_id=camera_id,
+                    source="browser-webcam",
+                    source_type="push",
+                    farm_id=farm_id or "FARM-01",
+                    zone_id=zone_id or "ZONE-A",
+                )
+                pipeline = self.register_camera(cam_cfg, detector=det)
+                self._push_frame_seq[camera_id] = 0
+
+            if hasattr(pipeline.detector, "set_strict_mode"):
+                pipeline.detector.set_strict_mode(strict)
+
+            seq = self._push_frame_seq.get(camera_id, 0) + 1
+            self._push_frame_seq[camera_id] = seq
+            pkt = FramePacket(
+                camera_id=camera_id,
+                frame_id=seq,
+                timestamp=time.time(),
+                image=image,
+            )
+            return pipeline.process_packet(pkt)
+
     def prepare_camera_source(
         self,
         camera_id: str,
@@ -519,6 +603,7 @@ class AIRuntimeManager:
         zone_id: Optional[str] = None,
         line: tuple[tuple[float, float], tuple[float, float]] = ((0.10, 0.55), (0.90, 0.55)),
         inside_side: str = "positive",
+        strict: bool = False,
     ) -> CameraPipeline:
         """Register or replace a camera pipeline for a real media/video/image source."""
         if self.is_running(camera_id):
@@ -559,16 +644,24 @@ class AIRuntimeManager:
             m_cfg = self.cfg.get("model", {})
             mp = Path(str(model_path))
             resolved_model = str(mp.resolve()) if mp.exists() else resolve_path(str(model_path), self.base_dir)
-            det = LockedDetector(
-                YoloDetector(
+            det = self._model_cache.get(resolved_model)
+            if det is None:
+                from app.runtime.detection_guard import EnhancedYoloDetector
+
+                raw_det = YoloDetector(
                     model_path=resolved_model,
                     imgsz=int(m_cfg.get("imgsz", 640)),
                     device=str(m_cfg.get("device", "auto")),
                     half=bool(m_cfg.get("half", False)),
-                    min_conf=float(m_cfg.get("min_conf", 0.15)),
+                    min_conf=float(m_cfg.get("min_conf", 0.20)),
                     iou=float(m_cfg.get("iou", 0.5)),
                 )
-            )
+                det = LockedDetector(EnhancedYoloDetector(raw_det))
+                self._model_cache[resolved_model] = det
+            elif hasattr(det, "reset"):
+                det.reset()
+            if hasattr(det, "set_strict_mode"):
+                det.set_strict_mode(strict)
 
         cam_cfg = RuntimeCameraConfig(
             camera_id=camera_id,
@@ -623,6 +716,7 @@ class AIRuntimeManager:
         zone_id: Optional[str] = None,
         line: tuple[tuple[float, float], tuple[float, float]] = ((0.10, 0.55), (0.90, 0.55)),
         inside_side: str = "positive",
+        strict: bool = False,
     ) -> threading.Thread:
         """Prepare a camera pipeline and launch its execution on a background worker thread."""
         self.prepare_camera_source(
@@ -636,6 +730,7 @@ class AIRuntimeManager:
             zone_id=zone_id,
             line=line,
             inside_side=inside_side,
+            strict=strict,
         )
         self.start_camera(camera_id, max_frames=max_frames)
         return self._threads[camera_id]

@@ -1,12 +1,15 @@
 """Camera runtime status, latest detection, and latest count REST routes (CP5.3 Task 3, 4, 5, 6)."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 import hmac
-from typing import List, Optional
+from pathlib import Path as FilePath
+from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, status
-from pydantic import Field
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request, status
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 from app.config import is_internal_key_acceptable, settings
 from app.dependencies import (
@@ -42,12 +45,15 @@ class CountingLineSpec(CanonicalModel):
 class CameraStartRequest(CanonicalModel):
     source: Optional[str] = Field(default=None, min_length=1)
     sourceType: str = Field(default="auto")
+    modelPath: Optional[str] = Field(default=None)
     countingLine: Optional[CountingLineSpec] = None
     insideSide: str = Field(default="positive")
+    repeat: int = Field(default=1, ge=1, le=500)
     fps: float = Field(default=0.0, ge=0.0, le=120.0)
     maxFrames: int = Field(default=0, ge=0)
     farmId: Optional[str] = None
     zoneId: Optional[str] = None
+    strict: bool = Field(default=False)
 
 
 @router.get(
@@ -250,6 +256,96 @@ def _require_camera_control_auth(
         )
 
 
+def _resolve_media_path(raw: str) -> str:
+    clean = raw.strip()
+    if clean.lower().startswith(("rtsp://", "http://", "https://")) or clean.isdigit():
+        return clean
+    from app.config import AI_PIPELINE_DIR, REPO_ROOT
+
+    candidate = FilePath(clean)
+    if candidate.is_absolute():
+        return str(candidate)
+    if (REPO_ROOT / clean).exists():
+        return str((REPO_ROOT / clean).resolve())
+    if clean.startswith("ai-pipeline/"):
+        sub = clean.removeprefix("ai-pipeline/")
+        if (AI_PIPELINE_DIR / sub).exists():
+            return str((AI_PIPELINE_DIR / sub).resolve())
+    if (AI_PIPELINE_DIR / clean).exists():
+        return str((AI_PIPELINE_DIR / clean).resolve())
+    return clean
+
+
+@router.get(
+    "/{cameraId}/stream",
+    responses={
+        404: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
+    },
+    summary="Live MJPEG video stream for a registered AI camera",
+)
+async def stream_camera_mjpeg(
+    cameraId: str = Path(..., description="Canonical camera identifier"),
+    runtime_manager: AIRuntimeManager = Depends(get_runtime_manager),
+    state_store: InMemoryAIRuntimeStateStore = Depends(get_state_store),
+) -> StreamingResponse:
+    pipeline = runtime_manager.get_pipeline(cameraId)
+    if pipeline is None:
+        if not is_camera_registered(cameraId, runtime_manager, state_store):
+            raise_ai_error(
+                404,
+                CAMERA_NOT_FOUND,
+                f"Camera '{cameraId}' is not registered in AI runtime.",
+            )
+        raise_ai_error(
+            503,
+            "FRAME_NOT_AVAILABLE",
+            f"No live pipeline active for camera '{cameraId}'.",
+        )
+
+    initial_jpeg = pipeline.get_latest_jpeg()
+    if initial_jpeg is None and pipeline._source is not None:
+        for _ in range(30):
+            await asyncio.sleep(0.1)
+            initial_jpeg = pipeline.get_latest_jpeg()
+            if initial_jpeg is not None or pipeline.status.status in ("OFFLINE", "ERROR"):
+                break
+    if initial_jpeg is None:
+        raise_ai_error(
+            503,
+            "FRAME_NOT_AVAILABLE",
+            f"No live frame available yet for camera '{cameraId}'.",
+        )
+
+    async def _mjpeg_generator():
+        last_sent: Optional[bytes] = None
+        while True:
+            current_pipeline = runtime_manager.get_pipeline(cameraId)
+            if current_pipeline is None:
+                break
+            jpeg = current_pipeline.get_latest_jpeg()
+            if jpeg is None:
+                if current_pipeline.status.status == "OFFLINE":
+                    break
+            elif jpeg is not last_sent:
+                last_sent = jpeg
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n"
+                    b"Content-Length: "
+                    + str(len(jpeg)).encode("ascii")
+                    + b"\r\n\r\n"
+                    + jpeg
+                    + b"\r\n"
+                )
+            await asyncio.sleep(1.0 / 12.0)
+
+    return StreamingResponse(
+        _mjpeg_generator(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
 @router.post(
     "/{cameraId}/start",
     response_model=CameraRuntimeStatus,
@@ -268,15 +364,24 @@ def start_camera(
             if payload.countingLine is not None
             else ((0.10, 0.55), (0.90, 0.55))
         )
+        resolved_source = _resolve_media_path(payload.source)
+        resolved_model = _resolve_media_path(payload.modelPath) if payload.modelPath else None
+        is_live_stream = resolved_source.lower().startswith(("rtsp://", "http://", "https://"))
+        effective_repeat = 1 if is_live_stream else payload.repeat
+        effective_fps = 0.0 if is_live_stream else payload.fps
+
         runtime_manager.prepare_camera_source(
             camera_id=cameraId,
-            source=payload.source,
+            source=resolved_source,
             source_type=payload.sourceType,
+            model_path=resolved_model,
+            repeat=effective_repeat,
+            fps=effective_fps,
             line=line,
             inside_side=payload.insideSide,
-            fps=payload.fps,
             farm_id=payload.farmId,
             zone_id=payload.zoneId,
+            strict=payload.strict,
         )
         return runtime_manager.start_camera(cameraId, max_frames=payload.maxFrames)
 
@@ -364,3 +469,76 @@ def get_count_history(
             f"Camera '{cameraId}' is not registered in AI runtime.",
         )
     return state_store.get_count_history(cameraId, limit=limit)
+
+
+class CameraFilterRequest(BaseModel):
+    strict: bool = Field(default=False)
+
+
+@router.post(
+    "/{cameraId}/filter",
+    summary="Toggle live strict anti-noise filter mode for an AI camera",
+)
+def set_camera_filter(
+    cameraId: str = Path(..., description="Canonical camera identifier"),
+    payload: CameraFilterRequest = Body(...),
+    _: None = Depends(_require_camera_control_auth),
+    runtime_manager: AIRuntimeManager = Depends(get_runtime_manager),
+) -> Dict[str, Any]:
+    applied = runtime_manager.set_camera_strict(cameraId, payload.strict)
+    return {
+        "cameraId": cameraId,
+        "strict": payload.strict,
+        "applied": applied,
+    }
+
+
+@router.post(
+    "/{cameraId}/frame",
+    response_model=DetectionResult,
+    response_model_by_alias=True,
+    summary="Push a single JPEG frame from browser webcam through the real AI CameraPipeline",
+)
+async def push_camera_frame(
+    request: Request,
+    cameraId: str = Path(..., description="Canonical camera identifier"),
+    strict: bool = Query(default=False, description="Enable stricter anti-noise confidence thresholds"),
+    _: None = Depends(_require_camera_control_auth),
+    runtime_manager: AIRuntimeManager = Depends(get_runtime_manager),
+) -> DetectionResult:
+    import cv2
+    import numpy as np
+
+    content_type = (request.headers.get("content-type") or "").lower()
+    raw_bytes: bytes = b""
+    if "multipart/form-data" in content_type:
+        form = await request.form()
+        upload = form.get("file")
+        if upload is not None and hasattr(upload, "read"):
+            raw_bytes = await upload.read()
+    else:
+        raw_bytes = await request.body()
+
+    if not raw_bytes:
+        raise_ai_error(400, "EMPTY_FRAME", "No JPEG frame bytes received.")
+
+    arr = np.frombuffer(raw_bytes, dtype=np.uint8)
+    image = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if image is None or image.size == 0:
+        raise_ai_error(400, "INVALID_FRAME", "Could not decode image frame.")
+
+    resolved_farm, resolved_zone = default_camera_metadata_resolver.resolve(cameraId)
+    model_path = _resolve_media_path("ai-pipeline/models/best.pt")
+
+    result = await asyncio.to_thread(
+        runtime_manager.push_frame,
+        camera_id=cameraId,
+        image=image,
+        farm_id=resolved_farm or "FARM-01",
+        zone_id=resolved_zone or "ZONE-A",
+        model_path=model_path,
+        strict=strict,
+    )
+    if result is None:
+        raise_ai_error(503, "FRAME_DROPPED", "Camera pipeline is stopping or unavailable.")
+    return result

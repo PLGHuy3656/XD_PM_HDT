@@ -16,6 +16,7 @@ from prometheus_fastapi_instrumentator import (
 )
 
 from app import __version__
+from app.config import AI_PIPELINE_DIR, load_pipeline_config, load_runtime_cameras, settings
 from app.api import (
     analyze_router,
     audio_router,
@@ -25,7 +26,6 @@ from app.api import (
     runtime_control_router,
     snapshots_router,
 )
-from app.config import AI_PIPELINE_DIR, load_pipeline_config, load_runtime_cameras, settings
 from app.database import run_migrations
 from app.infrastructure.rabbitmq import get_domain_event_publisher
 from app.ports.domain_event_publisher import DomainEventPublisher
