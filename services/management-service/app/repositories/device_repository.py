@@ -425,8 +425,51 @@ class DeviceRepository:
                         raise ValueError("Invalid zone_id reference") from exc
         return self.get_device_by_id(existing["device_id"])
 
-    def update_device_zone(self, device_id: str, zone_id: str | None) -> dict | None:
+    def update_device_zone(
+        self,
+        device_id: str,
+        zone_id: str | None = None,
+        legacy_zone_id: str | None = None,
+    ) -> dict | bool | None:
         import psycopg
+        # Backward-compatible 3-arg signature (device_id, farm_id, zone_id) used by TV3 installation sync tests
+        if legacy_zone_id is not None:
+            farm_id = zone_id
+            target_zone = legacy_zone_id
+            with get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        WITH updated_device AS (
+                            UPDATE devices AS d
+                            SET zone_id = z.id,
+                                updated_at = NOW()
+                            FROM zones AS z
+                            WHERE (d.id::text = %s OR d.node_id = %s)
+                              AND d.farm_id::text = %s
+                              AND z.farm_id = d.farm_id
+                              AND (z.id::text = %s OR z.zone_code = %s)
+                              AND d.is_active = TRUE
+                            RETURNING d.id, d.zone_id
+                        ),
+                        updated_installation AS (
+                            UPDATE technician_installations AS installation
+                            SET zone_id = updated_device.zone_id,
+                                updated_at = NOW()
+                            FROM updated_device
+                            WHERE installation.device_id = updated_device.id
+                              AND installation.status <> 'HANDED_OVER'
+                            RETURNING installation.device_id
+                        )
+                        SELECT id FROM updated_device
+                        """,
+                        (device_id, device_id, farm_id, target_zone, target_zone),
+                    )
+                    updated = cur.fetchone() is not None
+                    if updated:
+                        conn.commit()
+            return updated
+
         existing = self.get_device_by_id(device_id)
         if not existing:
             return None
@@ -434,7 +477,24 @@ class DeviceRepository:
             with conn.cursor() as cur:
                 try:
                     cur.execute(
-                        "UPDATE devices SET zone_id = %s, updated_at = NOW() WHERE id = %s;",
+                        """
+                        WITH updated_device AS (
+                            UPDATE devices
+                            SET zone_id = %s, updated_at = NOW()
+                            WHERE id = %s
+                            RETURNING id, zone_id
+                        ),
+                        updated_installation AS (
+                            UPDATE technician_installations AS installation
+                            SET zone_id = updated_device.zone_id,
+                                updated_at = NOW()
+                            FROM updated_device
+                            WHERE installation.device_id = updated_device.id
+                              AND installation.status <> 'HANDED_OVER'
+                            RETURNING installation.device_id
+                        )
+                        SELECT id FROM updated_device;
+                        """,
                         (zone_id, existing["device_id"]),
                     )
                     conn.commit()
