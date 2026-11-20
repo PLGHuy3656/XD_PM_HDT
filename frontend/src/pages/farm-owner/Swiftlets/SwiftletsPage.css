@@ -863,3 +863,177 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ========================================
+   LIVE MJPEG STREAM & AI CONTROLS
+   ======================================== */
+
+.swiftlet-camera-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.swiftlet-camera-stream {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+}
+
+.swiftlet-detection-box.predator {
+  border-color: #ef4444;
+}
+
+.swiftlet-detection-box.predator span {
+  background: #dc2626;
+}
+
+.swiftlet-ai-control-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.swiftlet-source-input {
+  height: 32px;
+  min-width: 190px;
+  padding: 0 10px;
+  border: 1px solid var(--border-warm);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-navy-900);
+  font-size: 12px;
+}
+
+.swiftlet-ai-action-btn {
+  height: 32px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  color: #ffffff;
+  transition: opacity 0.15s ease;
+}
+
+.swiftlet-ai-action-btn.start {
+  background: var(--color-success-strong, #16a34a);
+}
+
+.swiftlet-ai-action-btn.stop {
+  background: #dc2626;
+}
+
+.swiftlet-ai-action-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.swiftlet-track-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.swiftlet-predator-banner {
+  position: absolute;
+  top: 48px;
+  left: 14px;
+  right: 14px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: rgba(220, 38, 38, 0.94);
+  color: #ffffff;
+  font-size: 13px;
+  box-shadow: 0 4px 14px rgba(220, 38, 38, 0.35);
+}
+
+.swiftlet-predator-banner button {
+  padding: 4px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.swiftlet-source-preset {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border-warm);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-navy-900);
+  font-size: 12px;
+}
+
+.swiftlet-file-input {
+  max-width: 210px;
+  font-size: 12px;
+  color: var(--color-navy-900);
+}
+
+.swiftlet-sound-btn {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-warm);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-navy-900);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.swiftlet-sound-btn.on {
+  border-color: #d59212;
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.swiftlet-audio-panel {
+  margin-bottom: 18px;
+  padding: 18px 20px;
+}
+
+.swiftlet-audio-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.swiftlet-audio-player {
+  height: 34px;
+}
+
+.swiftlet-audio-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: #f8fafc;
+  font-size: 13px;
+}
+
+.swiftlet-audio-error {
+  margin: 10px 0 0;
+  color: #dc2626;
+  font-size: 13px;
+}
