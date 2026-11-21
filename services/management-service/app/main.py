@@ -60,3 +60,32 @@ def health():
         "service": "management-service",
         "version": "0.3.5",
     }
+
+
+# Prometheus Metrics Instrumentation (INT04-C)
+from prometheus_fastapi_instrumentator import Instrumentator, routing as pfi_routing
+
+_orig_get_route_name = getattr(pfi_routing, "_orig_get_route_name", pfi_routing._get_route_name)
+pfi_routing._orig_get_route_name = _orig_get_route_name
+
+
+def _compat_get_route_name(scope, routes, route_name=None):
+    flat_routes = []
+    for r in routes:
+        if hasattr(r, "effective_route_contexts"):
+            for ctx in r.effective_route_contexts():
+                flat_routes.append(
+                    ctx.starlette_route if getattr(ctx, "starlette_route", None) is not None else ctx
+                )
+        else:
+            flat_routes.append(r)
+    return _orig_get_route_name(scope, flat_routes, route_name)
+
+
+pfi_routing._get_route_name = _compat_get_route_name
+
+Instrumentator(
+    should_group_status_codes=False,
+    should_ignore_untemplated=False,
+    excluded_handlers=["/metrics", "/health", "/docs", "/openapi.json"],
+).instrument(app).expose(app, endpoint="/metrics")

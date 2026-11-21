@@ -286,6 +286,7 @@ services:
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
     volumes:
       - int04_rabbitmq_data:/var/lib/rabbitmq
+      - ./infrastructure/monitoring/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
@@ -392,6 +393,67 @@ services:
     networks:
       - int04-net
 
+  # INT04-C: Prometheus Metrics Collection (scrapes all 6 microservices + RabbitMQ internally).
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    container_name: swiftletcare-int04-prometheus
+    hostname: prometheus
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${INT04_PROMETHEUS_PORT:-49090}:9090"
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+      - "--web.enable-lifecycle"
+    volumes:
+      - ./infrastructure/monitoring/prometheus/prometheus.int04.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/monitoring/prometheus/alerts.int04.yml:/etc/prometheus/alerts.yml:ro
+      - int04_prometheus_data:/prometheus
+    depends_on:
+      gateway:
+        condition: service_healthy
+      analytics-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - int04-net
+
+  # INT04-C: Grafana Operational Monitoring Dashboard (provisioned Prometheus datasource + overview).
+  grafana:
+    image: grafana/grafana:10.4.0
+    container_name: swiftletcare-int04-grafana
+    hostname: grafana
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${INT04_GRAFANA_PORT:-43001}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - int04_grafana_data:/var/lib/grafana
+      - ./infrastructure/monitoring/grafana/provisioning/datasources/prometheus.int04.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ./infrastructure/monitoring/grafana/provisioning/dashboards/dashboards.int04.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      - ./infrastructure/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - int04-net
+
 volumes:
   int04_pg_data:
     name: swiftletcare_int04_pg_data
@@ -409,6 +471,10 @@ volumes:
     name: swiftletcare_int04_nifi_content
   int04_nifi_provenance:
     name: swiftletcare_int04_nifi_provenance
+  int04_prometheus_data:
+    name: swiftletcare_int04_prometheus_data
+  int04_grafana_data:
+    name: swiftletcare_int04_grafana_data
 
 networks:
   int04-net:

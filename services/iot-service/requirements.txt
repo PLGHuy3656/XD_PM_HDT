@@ -7,3 +7,4 @@ websockets
 httpx
 pytest
 pika
+prometheus-fastapi-instrumentator>=7.0.0,<8.0.0
