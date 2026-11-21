@@ -125,6 +125,43 @@ def list_device_presence(
 
 
 @router.get(
+    "/analytics/telemetry-snapshot",
+    summary="INT04: export latest telemetry snapshot across active devices for NiFi Analytics ETL",
+)
+def get_analytics_telemetry_snapshot(
+    presence_svc: DevicePresenceService = Depends(get_presence_service),
+    telemetry_svc: TelemetryService = Depends(get_telemetry_service),
+):
+    from app.domain_events.metadata_resolver import default_metadata_resolver
+
+    items = []
+    for p in presence_svc.list_all():
+        rec = telemetry_svc.get_latest(p.device_id)
+        if rec is None:
+            continue
+        meta = default_metadata_resolver.resolve(p.device_id)
+        farm_id = rec.farm_id or (meta.farm_id if meta else None)
+        zone_id = meta.zone_id if meta else None
+        if not farm_id or not zone_id:
+            continue
+        items.append(
+            {
+                "farm_id": str(farm_id),
+                "zone_id": str(zone_id),
+                "device_id": str(rec.device_id),
+                "recorded_at": rec.received_at.isoformat(),
+                "temperature": rec.metrics.temperature,
+                "humidity": rec.metrics.humidity,
+                "co2": rec.metrics.co2,
+                "lux": rec.metrics.lux,
+                "audio_rms": rec.metrics.audioRms,
+                "has_data_gaps": False,
+            }
+        )
+    return {"items": items}
+
+
+@router.get(
     "/devices/{device_id}/presence",
     response_model=PresenceResponse,
     summary="Get current runtime presence state for a specific device",

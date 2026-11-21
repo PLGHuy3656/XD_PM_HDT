@@ -352,6 +352,46 @@ services:
     networks:
       - int04-net
 
+  # INT04-B: Apache NiFi Data Integration / ETL (SRS CON-07 / SW-08).
+  # Pulls dimensions, telemetry, and alerts via authenticated internal service APIs
+  # and loads idempotently into analytics-service (/internal/v1/analytics/ingest/*).
+  nifi:
+    image: apache/nifi:1.25.0
+    container_name: swiftletcare-int04-nifi
+    hostname: nifi
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${INT04_NIFI_PORT:-48443}:8443"
+    environment:
+      SINGLE_USER_CREDENTIALS_USERNAME: ${NIFI_USERNAME:-swiftlet_nifi}
+      SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD:?NIFI_PASSWORD is required}
+      NIFI_WEB_HTTPS_HOST: 0.0.0.0
+      NIFI_WEB_HTTPS_PORT: "8443"
+      NIFI_WEB_PROXY_HOST: localhost:48443,127.0.0.1:48443,nifi:8443
+      NIFI_JVM_HEAP_INIT: 512m
+      NIFI_JVM_HEAP_MAX: 1024m
+    volumes:
+      - int04_nifi_state:/opt/nifi/nifi-current/state
+      - int04_nifi_database:/opt/nifi/nifi-current/database_repository
+      - int04_nifi_flowfile:/opt/nifi/nifi-current/flowfile_repository
+      - int04_nifi_content:/opt/nifi/nifi-current/content_repository
+      - int04_nifi_provenance:/opt/nifi/nifi-current/provenance_repository
+    depends_on:
+      management-service:
+        condition: service_healthy
+      iot-service:
+        condition: service_healthy
+      analytics-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -k -s -o /dev/null -w '%{http_code}' https://localhost:8443/nifi-api/access/config | grep -q 200"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 45s
+    networks:
+      - int04-net
+
 volumes:
   int04_pg_data:
     name: swiftletcare_int04_pg_data
@@ -359,6 +399,16 @@ volumes:
     name: swiftletcare_int04_redis_data
   int04_rabbitmq_data:
     name: swiftletcare_int04_rabbitmq_data
+  int04_nifi_state:
+    name: swiftletcare_int04_nifi_state
+  int04_nifi_database:
+    name: swiftletcare_int04_nifi_database
+  int04_nifi_flowfile:
+    name: swiftletcare_int04_nifi_flowfile
+  int04_nifi_content:
+    name: swiftletcare_int04_nifi_content
+  int04_nifi_provenance:
+    name: swiftletcare_int04_nifi_provenance
 
 networks:
   int04-net:

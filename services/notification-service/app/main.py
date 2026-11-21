@@ -6,7 +6,7 @@ from fastapi import FastAPI
 
 from app.config import settings
 from app.consumer import consume_events, deliver_pending_notifications
-from app.routes import router, websocket_router
+from app.routes import internal_router, router, websocket_router
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,7 @@ app = FastAPI(
 )
 app.include_router(router)
 app.include_router(router, prefix="/api/v1", include_in_schema=False)
+app.include_router(internal_router)
 app.include_router(websocket_router)
 
 

@@ -139,7 +139,7 @@ class TelemetryIngestItem(BaseModel):
 
 
 class TelemetryIngestRequest(BaseModel):
-    items: List[TelemetryIngestItem] = Field(..., min_length=1)
+    items: List[TelemetryIngestItem] = Field(default_factory=list)
 
 
 class CountIngestItem(BaseModel):
@@ -154,7 +154,7 @@ class CountIngestItem(BaseModel):
 
 
 class CountIngestRequest(BaseModel):
-    items: List[CountIngestItem] = Field(..., min_length=1)
+    items: List[CountIngestItem] = Field(default_factory=list)
 
 
 class AlertIngestItem(BaseModel):
@@ -166,7 +166,7 @@ class AlertIngestItem(BaseModel):
 
 
 class AlertIngestRequest(BaseModel):
-    items: List[AlertIngestItem] = Field(..., min_length=1)
+    items: List[AlertIngestItem] = Field(default_factory=list)
 
 
 class BatchIngestResponse(BaseModel):
@@ -289,6 +289,16 @@ def ingest_telemetry(payload: TelemetryIngestRequest) -> BatchIngestResponse:
                     )
                     bucket = _truncate_hour_utc(rec_utc)
 
+                    resolved_zone_id = item.zone_id
+                    if not resolved_zone_id or resolved_zone_id.upper() == "UNASSIGNED":
+                        cur.execute(
+                            "SELECT zone_id FROM dim_devices WHERE device_id = %s;",
+                            (item.device_id,),
+                        )
+                        dim_row = cur.fetchone()
+                        if dim_row and dim_row[0]:
+                            resolved_zone_id = str(dim_row[0])
+
                     cur.execute(
                         """
                         INSERT INTO stg_event_dedup_ledger (source_subsystem, event_fingerprint, event_timestamp)
@@ -359,7 +369,7 @@ def ingest_telemetry(payload: TelemetryIngestRequest) -> BatchIngestResponse:
                         """,
                         (
                             item.farm_id,
-                            item.zone_id,
+                            resolved_zone_id,
                             item.device_id,
                             bucket,
                             item.temperature,
