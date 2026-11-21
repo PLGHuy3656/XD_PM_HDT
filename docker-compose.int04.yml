@@ -1,0 +1,366 @@
+# ==============================================================================
+# SwiftletCare — INT04 Analytics, Apache NiFi & Monitoring Integration Stack
+# Inherits accepted INT03 (90bfc6c) and adds Analytics Service (analytics_db).
+# NiFi (INT04-B) and Prometheus/Grafana (INT04-C) join on the same isolated 4xxxx port range.
+# Fully isolated from INT01/INT02/INT03: own project, containers, ports (4xxxx), network, volumes.
+#
+#   docker compose -p swiftletcare-int04 -f docker-compose.int04.yml --env-file .env.int04 --profile simulator up -d --build
+# ==============================================================================
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: swiftletcare-int04-postgres
+    hostname: postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${INT04_POSTGRES_PORT:-45432}:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-swiftlet_int04}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-swiftletcare_int04}
+    volumes:
+      - int04_pg_data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/int04_databases.sh:/docker-entrypoint-initdb.d/10_int04_databases.sh:ro
+      - ./services/notification-service/database/schema.sql:/docker-entrypoint-initdb.d/notification_schema.sql.in:ro
+      - ./services/analytics-service/database/migrations/001_initial_analytics_schema.sql:/docker-entrypoint-initdb.d/analytics_schema.sql.in:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-swiftlet_int04} -d $${POSTGRES_DB:-swiftletcare_int04}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    networks:
+      - int04-net
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: swiftletcare-int04-redis
+    hostname: redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${INT04_REDIS_PORT:-46379}:6379"
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    volumes:
+      - int04_redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - int04-net
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: swiftletcare-int04-mosquitto
+    hostname: mosquitto
+    restart: unless-stopped
+    volumes:
+      - ./infrastructure/mosquitto/mosquitto.int01.conf:/mosquitto/config/mosquitto.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_pub -h 127.0.0.1 -p 1883 -t health/check -m ok || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - int04-net
+
+  management-service:
+    build:
+      context: ./services/management-service
+      dockerfile: Dockerfile
+    container_name: swiftletcare-int04-management
+    hostname: management-service
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${INT04_MANAGEMENT_PORT:-48001}:8001"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-swiftlet_int04}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-swiftletcare_int04}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-60}
+      SERVICE_HOST: 0.0.0.0
+      SERVICE_PORT: 8001
+      IOT_SERVICE_BASE_URL: http://iot-service:8002
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?INTERNAL_SERVICE_TOKEN is required}
+      ENVIRONMENT: ${ENVIRONMENT:-int04}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER:-swiftlet_int04}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
+      EVENT_EXCHANGE: swiftlet.domain.events
+      EVENTS_ENABLED: "true"
+      AUTO_APPLY_ADDITIVE_MIGRATIONS: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - int04-net
+
+  iot-service:
+    build:
+      context: ./services/iot-service
+      dockerfile: Dockerfile
+    container_name: swiftletcare-int04-iot
+    hostname: iot-service
+    restart: unless-stopped
+    environment:
+      IOT_SERVICE_HOST: 0.0.0.0
+      IOT_SERVICE_PORT: 8002
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: 1883
+      MQTT_AUTO_START: "true"
+      MANAGEMENT_SERVICE_URL: http://management-service:8001
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_TOKEN:?INTERNAL_SERVICE_TOKEN is required}
+      METADATA_CACHE_TTL_SECONDS: ${METADATA_CACHE_TTL_SECONDS:-30}
+      IOT_INTERNAL_API_AUTH_REQUIRED: "true"
+      COMMAND_ACK_TIMEOUT_SECONDS: ${INT04_COMMAND_ACK_TIMEOUT_SECONDS:-15}
+      COMMAND_TIMEOUT_SWEEP_INTERVAL_SECONDS: "1"
+      RABBITMQ_ENABLED: "true"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER:-swiftlet_int04}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      management-service:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8002/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - int04-net
+
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    container_name: swiftletcare-int04-gateway
+    hostname: gateway
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${INT04_GATEWAY_PORT:-48000}:8000"
+    environment:
+      GATEWAY_HOST: 0.0.0.0
+      GATEWAY_PORT: 8000
+      ENVIRONMENT: ${ENVIRONMENT:-int04}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      MANAGEMENT_SERVICE_URL: http://management-service:8001
+      IOT_SERVICE_URL: http://iot-service:8002
+      IOT_INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_TOKEN:?INTERNAL_SERVICE_TOKEN is required}
+      AI_SERVICE_URL: http://ai-service:8003
+      AI_INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_TOKEN:?INTERNAL_SERVICE_TOKEN is required}
+      IOT_SERVICE_DEPLOYED: "true"
+      AI_SERVICE_DEPLOYED: "true"
+      NOTIFICATION_SERVICE_DEPLOYED: "true"
+      NOTIFICATION_SERVICE_URL: http://notification-service:8004
+      ANALYTICS_SERVICE_DEPLOYED: "true"
+      ANALYTICS_SERVICE_URL: http://analytics-service:8005
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/1
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:43000,http://127.0.0.1:43000}
+    depends_on:
+      management-service:
+        condition: service_healthy
+      iot-service:
+        condition: service_healthy
+      analytics-service:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - int04-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY:-}
+        VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN:-}
+        VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID:-}
+        VITE_FIREBASE_MESSAGING_SENDER_ID: ${VITE_FIREBASE_MESSAGING_SENDER_ID:-}
+        VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID:-}
+        VITE_FIREBASE_VAPID_KEY: ${VITE_FIREBASE_VAPID_KEY:-}
+    container_name: swiftletcare-int04-frontend
+    hostname: frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${INT04_FRONTEND_PORT:-43000}:80"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    networks:
+      - int04-net
+
+  ai-service:
+    build:
+      context: .
+      dockerfile: services/ai-service/Dockerfile
+    container_name: swiftletcare-int04-ai
+    hostname: ai-service
+    restart: unless-stopped
+    environment:
+      AI_LOAD_CONFIGURED_CAMERAS: "false"
+      RABBITMQ_ENABLED: "true"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER:-swiftlet_int04}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
+      AI_REDIS_ENABLED: "false"
+      AI_BACKEND_ENABLED: "false"
+      AI_RUNTIME_INTERNAL_ENABLED: "false"
+      AI_CAMERA_CONTROL_REQUIRE_AUTH: "true"
+      AI_INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_TOKEN:?INTERNAL_SERVICE_TOKEN is required}
+      AI_MANAGEMENT_SERVICE_URL: http://management-service:8001
+      AI_LOCAL_FRAME_MIN_INTERVAL_S: "0.15"
+      AI_LOCAL_SESSION_IDLE_TIMEOUT_S: "20"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - int04-net
+
+  esp32-simulator:
+    profiles: ["simulator"]
+    build:
+      context: ./services/iot-service
+      dockerfile: Dockerfile
+    container_name: swiftletcare-int04-simulator
+    hostname: esp32-simulator
+    restart: unless-stopped
+    command: ["python", "/sim/esp32_simulator.py"]
+    healthcheck:
+      disable: true
+    environment:
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: 1883
+      DEVICE_ID: ${INT04_SIMULATOR_DEVICE_ID:-SWC-INT01-NODE-01}
+      PYTHONUNBUFFERED: "1"
+      SIM_FAULT_MODE: ${INT04_SIM_FAULT_MODE:-}
+    volumes:
+      - ./firmware/esp32_simulator.py:/sim/esp32_simulator.py:ro
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      iot-service:
+        condition: service_healthy
+    networks:
+      - int04-net
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: swiftletcare-int04-rabbitmq
+    hostname: rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-swiftlet_int04}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
+    volumes:
+      - int04_rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    networks:
+      - int04-net
+
+  notification-service:
+    build:
+      context: ./services/notification-service
+      dockerfile: Dockerfile
+    container_name: swiftletcare-int04-notification
+    hostname: notification-service
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-swiftlet_int04}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/notification_db
+      MANAGEMENT_SERVICE_URL: http://management-service:8001
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?INTERNAL_SERVICE_TOKEN is required}
+      RABBITMQ_ENABLED: "true"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER:-swiftlet_int04}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
+      EVENT_EXCHANGE: swiftlet.domain.events
+      NOTIFICATION_QUEUE: swiftletcare.int04.notifications
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      management-service:
+        condition: service_healthy
+    networks:
+      - int04-net
+
+  # INT04-A: Analytics Service (OLAP Read Model + Internal ETL Ingest API).
+  # No host port: reachable only via Gateway (/api/v1/analytics/*) and NiFi/internal network.
+  analytics-service:
+    build:
+      context: ./services/analytics-service
+      dockerfile: Dockerfile
+    container_name: swiftletcare-int04-analytics
+    hostname: analytics-service
+    restart: unless-stopped
+    environment:
+      ANALYTICS_REPOSITORY_TYPE: postgres
+      ANALYTICS_DATABASE_URL: postgresql://${POSTGRES_USER:-swiftlet_int04}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/analytics_db
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?INTERNAL_SERVICE_TOKEN is required}
+      MANAGEMENT_SERVICE_URL: http://management-service:8001
+      RABBITMQ_ENABLED: "false"
+      SERVICE_HOST: 0.0.0.0
+      SERVICE_PORT: 8005
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8005/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - int04-net
+
+volumes:
+  int04_pg_data:
+    name: swiftletcare_int04_pg_data
+  int04_redis_data:
+    name: swiftletcare_int04_redis_data
+  int04_rabbitmq_data:
+    name: swiftletcare_int04_rabbitmq_data
+
+networks:
+  int04-net:
+    name: swiftletcare-int04-net
+    driver: bridge

@@ -21,7 +21,7 @@ const EMPTY_ANALYTICS = {
   hasDataGaps: false,
 }
 
-export function useAnalytics(farmId = null) {
+export function useAnalytics(farmId = null, period = 'today') {
   const [data, setData] = useState(() => (USE_MOCK ? getMockAnalytics() : EMPTY_ANALYTICS))
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -46,10 +46,10 @@ export function useAnalytics(farmId = null) {
       // Clear previous farm's analytics immediately on farm switch
       setData(EMPTY_ANALYTICS)
 
-      // Fetch summary and trends in parallel
+      // Fetch summary and trends in parallel with selected period
       const [summaryResult, trendsResult] = await Promise.allSettled([
-        analyticsApi.getFarmSummary(farmId, { signal }),
-        analyticsApi.getFarmTrends(farmId, { signal }),
+        analyticsApi.getFarmSummary(farmId, { signal, params: { period } }),
+        analyticsApi.getFarmTrends(farmId, { signal, params: { period } }),
       ])
 
       const summary = summaryResult.status === 'fulfilled' ? summaryResult.value : null
@@ -105,7 +105,7 @@ export function useAnalytics(farmId = null) {
     } finally {
       setLoading(false)
     }
-  }, [farmId])
+  }, [farmId, period])
 
   useEffect(() => {
     const controller = new AbortController()

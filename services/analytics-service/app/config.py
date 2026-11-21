@@ -33,6 +33,15 @@ class Settings(BaseSettings):
         repr=False,
         validation_alias=AliasChoices("analytics_service_token", "ANALYTICS_SERVICE_TOKEN"),
     )
+    internal_service_token: str = Field(
+        default="",
+        repr=False,
+        validation_alias=AliasChoices(
+            "internal_service_token",
+            "INTERNAL_SERVICE_TOKEN",
+            "ANALYTICS_INTERNAL_SERVICE_KEY",
+        ),
+    )
     ai_ingest_token: str = Field(
         default="",
         repr=False,
