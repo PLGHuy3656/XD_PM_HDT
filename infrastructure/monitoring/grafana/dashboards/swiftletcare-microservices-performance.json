@@ -205,7 +205,7 @@
             "uid": "Prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(http_requests_total{service=\"api-gateway\"}[1m])) by (handler)",
+          "expr": "sum(rate(http_requests_total{service=~\"gateway|api-gateway\"}[1m])) by (handler)",
           "legendFormat": "{{ handler }}",
           "range": true,
           "refId": "A"
@@ -254,7 +254,7 @@
             "uid": "Prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{service=\"api-gateway\"}[5m])) by (le))",
+          "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{service=~\"gateway|api-gateway\"}[5m])) by (le))",
           "legendFormat": "Gateway p95 Latency",
           "range": true,
           "refId": "A"

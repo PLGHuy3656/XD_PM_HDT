@@ -10,6 +10,8 @@ Apache NiFi serves as the dedicated data integration & ETL layer feeding `analyt
    `GET iot-service:8002/api/iot/analytics/telemetry-snapshot` -> `POST analytics-service:8005/internal/v1/analytics/ingest/telemetry`
 3. **Flow 3 — Operational Alerts ETL (`30s`):**
    `GET notification-service:8004/internal/v1/analytics/alerts-snapshot` -> `POST analytics-service:8005/internal/v1/analytics/ingest/alerts`
+4. **Flow 4 — AI Line-Crossing Bird Counts ETL (`15s`):**
+   `GET ai-service:8003/api/v1/ai/cameras/analytics/counts-snapshot` -> `POST analytics-service:8005/internal/v1/analytics/ingest/counts`
 
 All connections enforce backpressure (`1000` FlowFiles / `100 MB`, `1 hour` expiration), and `Failure` / `No Retry` relationships route to `Log_ETL_Failure_DLQ`. Idempotency is enforced atomically in `analytics_db` via `stg_event_dedup_ledger` and `stg_count_updates`.
 

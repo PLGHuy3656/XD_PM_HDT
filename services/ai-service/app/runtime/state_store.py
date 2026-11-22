@@ -163,7 +163,7 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
     def __init__(
         self,
         max_events: int = 500,
-        max_count_history: int = 100,
+        max_count_history: int = 500,
         count_repository: Optional[CountUpdateRepository] = None,
         event_repository: Optional[AIEventRepository] = None,
         redis_client: Any = None,

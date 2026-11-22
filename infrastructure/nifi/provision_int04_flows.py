@@ -145,7 +145,7 @@ def main() -> int:
 
             # Shared failure / dead-letter sink
             dlq = create_processor(
-                client, pg_id, "Log_ETL_Failure_DLQ", log_attr, 1050.0, 320.0,
+                client, pg_id, "Log_ETL_Failure_DLQ", log_attr, 1050.0, 420.0,
                 props={"Log Level": "warn", "Log Payload": "true"},
                 schedule="0 sec",
                 auto_terminate=["success"],
@@ -172,6 +172,13 @@ def main() -> int:
                     "http://notification-service:8004/internal/v1/analytics/alerts-snapshot",
                     "http://analytics-service:8005/internal/v1/analytics/ingest/alerts",
                     "30 sec",
+                ),
+                (
+                    "Flow4_AI_Bird_Counts",
+                    760.0,
+                    "http://ai-service:8003/api/v1/ai/cameras/analytics/counts-snapshot",
+                    "http://analytics-service:8005/internal/v1/analytics/ingest/counts",
+                    "15 sec",
                 ),
             ]
 
@@ -212,12 +219,15 @@ def main() -> int:
             pg_id = pg["id"]
             print(f"Process Group '{PG_NAME}' already exists ({pg_id})")
 
-        # Start Process Group
-        start_resp = client.put(
-            f"{NIFI_API}/flow/process-groups/{pg_id}",
-            json={"id": pg_id, "state": "RUNNING"},
-        )
-        start_resp.raise_for_status()
+        # Start Process Group (wait briefly for processor validation after wiring connections)
+        import time
+        for _ in range(3):
+            start_resp = client.put(
+                f"{NIFI_API}/flow/process-groups/{pg_id}",
+                json={"id": pg_id, "state": "RUNNING"},
+            )
+            start_resp.raise_for_status()
+            time.sleep(1.0)
         print(f"Started Process Group '{PG_NAME}' ({pg_id})")
 
         # Export sanitized flow snapshot if requested

@@ -3,6 +3,12 @@ import ZoneDensityPanel from './ZoneDensityPanel'
 import MicroClimateScore from './MicroClimateScore'
 import AlertDistribution from './AlertDistribution'
 
+const PERIOD_LABELS = {
+  today: '24 giờ qua',
+  week: '7 ngày qua',
+  month: '30 ngày qua',
+}
+
 function PerformanceCard({
   label,
   value,
@@ -29,11 +35,12 @@ function PerformanceCard({
 }
 
 function AnalyticsOverview({
-  performance,
-  birdActivity,
-  density,
-  climate,
-  alerts,
+  performance = {},
+  birdActivity = [],
+  density = [],
+  climate = [],
+  alerts = [],
+  period = 'today',
 }) {
   const diffValue = performance.difference ?? performance.netChange ?? 0
   const formattedDiff = `${diffValue >= 0 ? '+' : ''}${diffValue}`
@@ -42,6 +49,7 @@ function AnalyticsOverview({
     ? `${performance.change >= 0 ? '+' : ''}${performance.change}% so với kỳ trước`
     : 'Chưa có dữ liệu kỳ trước'
   const hasReturnRate = typeof performance.returnRate === 'number' && !Number.isNaN(performance.returnRate)
+  const periodLabel = PERIOD_LABELS[period] || 'Theo kỳ chọn'
 
   return (
     <div className="analytics-overview">
@@ -52,7 +60,7 @@ function AnalyticsOverview({
               BIRD PASSAGE ACTIVITY (LINE-CROSSING)
             </span>
 
-            <h2>Hoạt động chim vào/ra</h2>
+            <h2>Hoạt động chim vào/ra ({periodLabel})</h2>
           </div>
 
           <span className="analytics-performance-change">
@@ -90,7 +98,7 @@ function AnalyticsOverview({
       </section>
 
       <div className="analytics-overview-primary-grid">
-        <BirdActivityChart data={birdActivity} />
+        <BirdActivityChart data={birdActivity} periodLabel={periodLabel} />
 
         <ZoneDensityPanel zones={density} />
       </div>

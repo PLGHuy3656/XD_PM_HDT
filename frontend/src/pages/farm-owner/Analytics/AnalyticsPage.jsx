@@ -134,6 +134,7 @@ function AnalyticsPage() {
                 density={analyticsData.zoneDensity}
                 climate={analyticsData.microClimateScores}
                 alerts={analyticsData.alertDistribution}
+                period={period}
               />
             )}
 
@@ -141,6 +142,9 @@ function AnalyticsPage() {
               <AnalyticsDetail
                 metrics={analyticsData.environmentMetrics}
                 periods={analyticsData.analyticsPeriods}
+                activePeriod={period}
+                onPeriodChange={setPeriod}
+                zones={analyticsData.microClimateScores}
                 comparison={analyticsData.environmentComparison}
                 birdTrend={analyticsData.birdTrendAnalytics}
                 correlation={analyticsData.returnRateCorrelation}

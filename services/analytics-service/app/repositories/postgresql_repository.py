@@ -79,9 +79,9 @@ class PostgreSQLAnalyticsRepository(IAnalyticsRepository):
         """
         ref = reference_time or datetime.now(timezone.utc)
         if period in (PeriodEnum.DAY, PeriodEnum.TODAY):
-            start = ref.replace(hour=0, minute=0, second=0, microsecond=0)
+            start = (ref - timedelta(hours=23)).replace(minute=0, second=0, microsecond=0)
             end = ref
-            prev_start = start - timedelta(days=1)
+            prev_start = start - timedelta(hours=24)
             prev_end = start
         elif period == PeriodEnum.HOUR:
             start = ref - timedelta(hours=1)
@@ -236,8 +236,26 @@ class PostgreSQLAnalyticsRepository(IAnalyticsRepository):
                 )
                 rows = cur.fetchall()
 
+                cur.execute(
+                    """
+                    SELECT
+                        zone_id,
+                        COALESCE(SUM(entries), 0) AS bird_entries,
+                        COALESCE(SUM(exits), 0) AS bird_exits
+                    FROM fact_bird_activity_hourly
+                    WHERE farm_id = %s AND time_bucket >= %s AND time_bucket <= %s
+                    GROUP BY zone_id;
+                    """,
+                    (farm_id, start_t, end_t),
+                )
+                bird_by_zone = {
+                    r["zone_id"]: (int(r["bird_entries"] or 0), int(r["bird_exits"] or 0))
+                    for r in cur.fetchall()
+                }
+
                 results: List[Dict[str, Any]] = []
                 for r in rows:
+                    b_in, b_out = bird_by_zone.get(r["zone_id"], (0, 0))
                     results.append(
                         {
                             "zone_id": r["zone_id"],
@@ -245,6 +263,8 @@ class PostgreSQLAnalyticsRepository(IAnalyticsRepository):
                             "avg_temperature": round(r["avg_temperature"], 1) if r["avg_temperature"] is not None else None,
                             "avg_humidity": round(r["avg_humidity"], 1) if r["avg_humidity"] is not None else None,
                             "avg_co2": round(r["avg_co2"], 1) if r["avg_co2"] is not None else None,
+                            "bird_entries": b_in,
+                            "bird_exits": b_out,
                         }
                     )
                 return results
@@ -381,9 +401,11 @@ class PostgreSQLAnalyticsRepository(IAnalyticsRepository):
                     """,
                     params,
                 )
+                is_multi_day = period in (PeriodEnum.WEEK, PeriodEnum.MONTH, PeriodEnum.YEAR)
+
                 for r in cur.fetchall():
                     tb: datetime = r["time_bucket"]
-                    label = f"{tb.strftime('%H')}h"
+                    label = f"{tb.strftime('%d/%m %H')}h" if is_multi_day else f"{tb.strftime('%H')}h"
                     is_h = bool(r["healthy"]) if r["healthy"] is not None else True
                     if not is_h:
                         has_data_gaps = True
@@ -414,15 +436,15 @@ class PostgreSQLAnalyticsRepository(IAnalyticsRepository):
                     """,
                     params,
                 )
-                env_by_time: Dict[str, Dict[str, Any]] = {}
+                env_by_time: Dict[datetime, Dict[str, Any]] = {}
                 for r in cur.fetchall():
                     tb: datetime = r["time_bucket"]
-                    label = f"{tb.strftime('%H')}h"
-                    if label not in env_by_time:
-                        env_by_time[label] = {"label": label, "zones": {}}
+                    label = f"{tb.strftime('%d/%m %H')}h" if is_multi_day else f"{tb.strftime('%H')}h"
+                    if tb not in env_by_time:
+                        env_by_time[tb] = {"label": label, "zones": {}}
                     if r["gap"]:
                         has_data_gaps = True
-                    env_by_time[label]["zones"][r["zone_id"]] = {
+                    env_by_time[tb]["zones"][r["zone_id"]] = {
                         "temperature": round(r["avg_temperature"], 1) if r["avg_temperature"] is not None else None,
                         "humidity": round(r["avg_humidity"], 1) if r["avg_humidity"] is not None else None,
                         "co2": round(r["avg_co2"], 1) if r["avg_co2"] is not None else None,

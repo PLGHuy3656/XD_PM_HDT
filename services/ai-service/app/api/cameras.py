@@ -71,6 +71,58 @@ def list_cameras(
 
 
 @router.get(
+    "/analytics/counts-snapshot",
+    summary="INT04-E1: Export recent canonical line-crossing CountUpdate records across active cameras for NiFi ETL",
+)
+def get_analytics_counts_snapshot(
+    limit: int = Query(200, ge=1, le=500, description="Max count updates per camera to export"),
+    x_internal_service_key: Optional[str] = Header(default=None, alias="X-Internal-Service-Key"),
+    runtime_manager: AIRuntimeManager = Depends(get_runtime_manager),
+    state_store: InMemoryAIRuntimeStateStore = Depends(get_state_store),
+):
+    """Strictly exports canonical line-crossing CountUpdate deltas (never detection bounding-box counts)."""
+    _require_camera_control_auth(x_internal_service_key=x_internal_service_key)
+
+    statuses_by_id = {s.cameraId: s for s in state_store.list_camera_statuses()}
+    all_camera_ids = sorted(set(statuses_by_id.keys()) | set(runtime_manager.list_camera_ids()))
+
+    items = []
+    for cam_id in all_camera_ids:
+        cam_status = statuses_by_id.get(cam_id)
+        is_healthy = True
+        if cam_status is not None and cam_status.status in ("OFFLINE", "ERROR", "DEGRADED"):
+            is_healthy = False
+
+        fallback_farm = cam_status.farmId if cam_status else None
+        fallback_zone = cam_status.zoneId if cam_status else None
+        if not fallback_farm or not fallback_zone:
+            meta = default_camera_metadata_resolver.resolve_camera_metadata(cam_id)
+            if meta:
+                fallback_farm = fallback_farm or meta.farm_id
+                fallback_zone = fallback_zone or meta.zone_id
+
+        history = state_store.get_count_history(cam_id, limit=limit)
+        for cu in history:
+            if cu.deltaEntry == 0 and cu.deltaExit == 0:
+                continue
+            farm_id = cu.farmId or fallback_farm or "UNASSIGNED"
+            zone_id = cu.zoneId or fallback_zone or "UNASSIGNED"
+            items.append(
+                {
+                    "farm_id": str(farm_id),
+                    "zone_id": str(zone_id),
+                    "camera_id": str(cu.cameraId),
+                    "frame_id": int(cu.frameId),
+                    "recorded_at": cu.recordedAt,
+                    "delta_entry": int(cu.deltaEntry),
+                    "delta_exit": int(cu.deltaExit),
+                    "is_coverage_healthy": is_healthy,
+                }
+            )
+    return {"items": items}
+
+
+@router.get(
     "/{cameraId}",
     response_model=CameraRuntimeStatus,
     responses={404: {"model": ErrorResponse}},

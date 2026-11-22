@@ -425,6 +425,25 @@ def ingest_counts(payload: CountIngestRequest) -> BatchIngestResponse:
                     )
                     bucket = _truncate_hour_utc(rec_utc)
 
+                    resolved_farm_id = item.farm_id
+                    resolved_zone_id = item.zone_id
+                    if (
+                        not resolved_farm_id
+                        or resolved_farm_id.upper() == "UNASSIGNED"
+                        or not resolved_zone_id
+                        or resolved_zone_id.upper() == "UNASSIGNED"
+                    ):
+                        cur.execute(
+                            "SELECT farm_id, zone_id FROM dim_devices WHERE device_id = %s;",
+                            (item.camera_id,),
+                        )
+                        dim_row = cur.fetchone()
+                        if dim_row:
+                            if dim_row[0] and (not resolved_farm_id or resolved_farm_id.upper() == "UNASSIGNED"):
+                                resolved_farm_id = str(dim_row[0])
+                            if dim_row[1] and (not resolved_zone_id or resolved_zone_id.upper() == "UNASSIGNED"):
+                                resolved_zone_id = str(dim_row[1])
+
                     cur.execute(
                         """
                         INSERT INTO stg_count_updates (
@@ -436,8 +455,8 @@ def ingest_counts(payload: CountIngestRequest) -> BatchIngestResponse:
                         RETURNING staging_id;
                         """,
                         (
-                            item.farm_id,
-                            item.zone_id,
+                            resolved_farm_id,
+                            resolved_zone_id,
                             item.camera_id,
                             item.frame_id,
                             rec_utc,
@@ -469,8 +488,8 @@ def ingest_counts(payload: CountIngestRequest) -> BatchIngestResponse:
                             updated_at = CURRENT_TIMESTAMP;
                         """,
                         (
-                            item.farm_id,
-                            item.zone_id,
+                            resolved_farm_id,
+                            resolved_zone_id,
                             item.camera_id,
                             bucket,
                             item.delta_entry,

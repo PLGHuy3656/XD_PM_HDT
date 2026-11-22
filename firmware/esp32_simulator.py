@@ -34,6 +34,11 @@ MQTT_PORT     = int(os.getenv("MQTT_BROKER_PORT", "1883"))
 MQTT_USERNAME = os.getenv("MQTT_USERNAME", "")
 MQTT_PASSWORD = os.getenv("MQTT_PASSWORD", "")
 DEVICE_ID     = os.getenv("DEVICE_ID", "SWC-DEMO-NODE-001")
+EXTRA_DEVICE_IDS = [
+    d.strip()
+    for d in os.getenv("EXTRA_DEVICE_IDS", "").split(",")
+    if d.strip() and d.strip() != DEVICE_ID
+]
 
 TOPIC_TELEMETRY = f"swiftlet/telemetry/{DEVICE_ID}"
 TOPIC_HEARTBEAT = f"swiftlet/heartbeat/{DEVICE_ID}"
@@ -114,6 +119,8 @@ def on_connect(client, userdata, flags, rc, properties=None):
         print(f"[SUB] Da lang nghe kenh lenh: {TOPIC_COMMAND}")
         # Thông báo online
         client.publish(TOPIC_STATUS, json.dumps({"status": "online"}), qos=1, retain=True)
+        for extra_id in EXTRA_DEVICE_IDS:
+            client.publish(f"swiftlet/status/{extra_id}", json.dumps({"status": "online"}), qos=1, retain=True)
     else:
         print(f"[FAIL] Ket noi MQTT that bai! Ma loi: {rc}")
 
@@ -299,8 +306,28 @@ def main():
             msg_str = json.dumps(telemetry_payload)
             client.publish(TOPIC_TELEMETRY, msg_str, qos=1)
 
+            for idx, extra_id in enumerate(EXTRA_DEVICE_IDS, start=1):
+                extra_temp = round(state["temperature"] + (0.25 * idx), 2)
+                extra_hum = round(max(60.0, min(95.0, state["humidity"] - (0.8 * idx))), 2)
+                extra_co2 = float(round(state["co2"] + (12 * idx)))
+                extra_payload = {
+                    "deviceId": extra_id,
+                    "metrics": {
+                        "temperature": extra_temp,
+                        "humidity": extra_hum,
+                        "lux": state["lux"],
+                        "co2": extra_co2,
+                        "audioRms": state["audioRms"],
+                        "audioHealthy": state["audioHealthy"],
+                    },
+                    "actuators": telemetry_payload["actuators"],
+                    "state": telemetry_payload["state"],
+                    "provenance": SIM_PROVENANCE,
+                }
+                client.publish(f"swiftlet/telemetry/{extra_id}", json.dumps(extra_payload), qos=1)
+
             relay_info = f"Misting={'ON' if state['misting'] else 'OFF'}, Fan={'ON' if state['fan'] else 'OFF'}"
-            print(f"[{datetime.now().strftime('%H:%M:%S')}] TELEMETRY -> {TOPIC_TELEMETRY} | "
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] TELEMETRY -> {TOPIC_TELEMETRY} (+{len(EXTRA_DEVICE_IDS)} extra) | "
                   f"Temp: {state['temperature']}°C | Hum: {state['humidity']}% | CO2: {int(state['co2'])} ppm | Relays: [{relay_info}]")
 
             # Gui Heartbeat moi 30 giay
@@ -314,7 +341,10 @@ def main():
                     "mockMode": True
                 }
                 client.publish(TOPIC_HEARTBEAT, json.dumps(hb_payload), qos=1)
-                print(f" -> [HEARTBEAT] Da gui Heartbeat cho {DEVICE_ID}")
+                for extra_id in EXTRA_DEVICE_IDS:
+                    extra_hb = dict(hb_payload, deviceId=extra_id)
+                    client.publish(f"swiftlet/heartbeat/{extra_id}", json.dumps(extra_hb), qos=1)
+                print(f" -> [HEARTBEAT] Da gui Heartbeat cho {DEVICE_ID} (+{len(EXTRA_DEVICE_IDS)} extra)")
 
             time.sleep(3)
 

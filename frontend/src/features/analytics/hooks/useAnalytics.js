@@ -7,18 +7,104 @@ import {
   normalizeBirdPerformance,
 } from '../adapters/analyticsAdapter.js'
 
+const REAL_ENVIRONMENT_METRICS = [
+  { id: 'temperature', label: 'Nhiệt độ', unit: '°C' },
+  { id: 'humidity', label: 'Độ ẩm', unit: '%' },
+  { id: 'co2', label: 'CO₂', unit: 'ppm' },
+  { id: 'light', label: 'Ánh sáng', unit: 'lux' },
+  { id: 'audio', label: 'Âm thanh (RMS)', unit: 'RMS' },
+]
+
+const REAL_ANALYTICS_PERIODS = [
+  { id: 'today', label: '24 giờ' },
+  { id: 'week', label: '7 ngày' },
+  { id: 'month', label: '30 ngày' },
+]
+
 const EMPTY_ANALYTICS = {
-  birdPerformance: { entries: 0, exits: 0, netChange: 0, returnRate: 0, change: 0 },
+  birdPerformance: { entries: 0, exits: 0, netChange: 0, difference: 0, returnRate: null, change: null },
   hourlyBirdActivity: [],
   zoneDensity: [],
   microClimateScores: [],
   alertDistribution: [],
+  environmentMetrics: REAL_ENVIRONMENT_METRICS,
+  analyticsPeriods: REAL_ANALYTICS_PERIODS,
   environmentComparison: [],
   birdTrendAnalytics: [],
+  returnRateCorrelation: [],
   alertTrend: [],
   yieldTrend: [],
   yieldSummary: null,
+  zoneYield: [],
+  harvestHistory: [],
   hasDataGaps: false,
+}
+
+function buildRealZoneDensity(microClimateScores) {
+  if (!Array.isArray(microClimateScores) || microClimateScores.length === 0) {
+    return []
+  }
+  const totalMovements = microClimateScores.reduce(
+    (acc, z) => acc + Number(z.birdEntries ?? 0) + Number(z.birdExits ?? 0),
+    0,
+  )
+  if (totalMovements <= 0) {
+    return []
+  }
+  return microClimateScores.map((z) => {
+    const entries = Number(z.birdEntries ?? 0)
+    const exits = Number(z.birdExits ?? 0)
+    const share =
+      typeof z.activitySharePct === 'number'
+        ? z.activitySharePct
+        : Math.round(((entries + exits) / totalMovements) * 1000) / 10
+    return {
+      id: z.id,
+      name: z.name,
+      description: `${entries} lượt vào · ${exits} lượt ra`,
+      value: share,
+      entries,
+      exits,
+    }
+  })
+}
+
+function buildRealCorrelation(environmentComparison, hourlyBirdActivity) {
+  if (!Array.isArray(environmentComparison) || !Array.isArray(hourlyBirdActivity)) {
+    return []
+  }
+  const birdByLabel = new Map()
+  hourlyBirdActivity.forEach((b) => {
+    if (b && b.label) {
+      birdByLabel.set(b.label, b)
+    }
+  })
+  const rows = []
+  environmentComparison.forEach((bucket) => {
+    if (!bucket || !bucket.label || !bucket.zones) return
+    const bird = birdByLabel.get(bucket.label)
+    if (!bird) return
+    const entries = Number(bird.entries ?? 0)
+    const exits = Number(bird.exits ?? 0)
+    if (entries <= 0 && exits <= 0) return
+
+    const humValues = Object.values(bucket.zones)
+      .map((z) => (z && typeof z.humidity === 'number' ? z.humidity : null))
+      .filter((v) => v !== null)
+    if (humValues.length === 0) return
+
+    const avgHum = Math.round((humValues.reduce((a, b) => a + b, 0) / humValues.length) * 10) / 10
+    const returnRate =
+      exits > 0
+        ? Math.min(100, Math.round((entries / exits) * 1000) / 10)
+        : 100.0
+    rows.push({
+      label: bucket.label,
+      humidity: avgHum,
+      returnRate,
+    })
+  })
+  return rows
 }
 
 export function useAnalytics(farmId = null, period = 'today') {
@@ -68,6 +154,7 @@ export function useAnalytics(farmId = null, period = 'today') {
           next.birdPerformance = normalizeBirdPerformance(summary.birdPerformance, false)
           if (Array.isArray(summary.microClimateScores) && summary.microClimateScores.length > 0) {
             next.microClimateScores = summary.microClimateScores
+            next.zoneDensity = buildRealZoneDensity(summary.microClimateScores)
           }
           if (Array.isArray(summary.alertDistribution) && summary.alertDistribution.length > 0) {
             next.alertDistribution = summary.alertDistribution
@@ -94,6 +181,10 @@ export function useAnalytics(farmId = null, period = 'today') {
           if (Array.isArray(trends.yieldTrend) && trends.yieldTrend.length > 0) {
             next.yieldTrend = trends.yieldTrend
           }
+          next.returnRateCorrelation = buildRealCorrelation(
+            next.environmentComparison,
+            next.hourlyBirdActivity,
+          )
         }
 
         return next

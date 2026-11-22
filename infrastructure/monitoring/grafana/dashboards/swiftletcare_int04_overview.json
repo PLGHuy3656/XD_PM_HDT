@@ -13,7 +13,7 @@
       "type": "stat",
       "title": "Service Targets UP",
       "gridPos": { "h": 5, "w": 12, "x": 0, "y": 0 },
-      "datasource": { "type": "prometheus", "uid": "prometheus-int04" },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
       "targets": [
         {
           "expr": "up",
@@ -32,9 +32,9 @@
     {
       "id": 2,
       "type": "stat",
-      "title": "Analytics ETL Ingested Items (by Stream & Status)",
+      "title": "Analytics ETL Ingested Item Attempts (accepted vs duplicate)",
       "gridPos": { "h": 5, "w": 12, "x": 12, "y": 0 },
-      "datasource": { "type": "prometheus", "uid": "prometheus-int04" },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
       "targets": [
         {
           "expr": "analytics_ingest_requests_total",
@@ -48,7 +48,7 @@
       "type": "timeseries",
       "title": "HTTP Request Rate by Service (req/s)",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 5 },
-      "datasource": { "type": "prometheus", "uid": "prometheus-int04" },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
       "targets": [
         {
           "expr": "sum by (service) (rate(http_requests_total[1m]))",
@@ -62,7 +62,7 @@
       "type": "timeseries",
       "title": "HTTP P95 Latency by Service (seconds)",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 5 },
-      "datasource": { "type": "prometheus", "uid": "prometheus-int04" },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
       "targets": [
         {
           "expr": "histogram_quantile(0.95, sum by (le, service) (rate(http_request_duration_seconds_bucket[5m])))",
@@ -76,7 +76,7 @@
       "type": "timeseries",
       "title": "HTTP 5xx Error Rate by Service",
       "gridPos": { "h": 7, "w": 12, "x": 0, "y": 13 },
-      "datasource": { "type": "prometheus", "uid": "prometheus-int04" },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
       "targets": [
         {
           "expr": "sum by (service) (rate(http_requests_total{status=~\"5..\"}[5m]))",
@@ -90,7 +90,7 @@
       "type": "timeseries",
       "title": "RabbitMQ Connections & Ready Messages",
       "gridPos": { "h": 7, "w": 12, "x": 12, "y": 13 },
-      "datasource": { "type": "prometheus", "uid": "prometheus-int04" },
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
       "targets": [
         {
           "expr": "rabbitmq_connections",
