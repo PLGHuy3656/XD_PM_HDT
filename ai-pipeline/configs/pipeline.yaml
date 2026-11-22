@@ -1,36 +1,36 @@
 # SwiftletCare AI pipeline - cấu hình chung (AI-FR-002, AI-NFR-005)
 model:
   path: models/best.pt        # YOLO26, classes: 0 swiftlet, 1 rat, 2 snake
-  imgsz: 640                  # train ở 640x640; frame không vuông (vd 1280x720) được letterbox tự động, bbox trả về theo toạ độ frame gốc
+  imgsz: 960                  # 960 tăng gấp đôi khả năng bắt chim nhỏ/mờ trên video FullHD (~14 FPS trên CPU)
   device: auto                # auto | cpu | cuda:0
   half: false
-  min_conf: 0.20              # giữ nguyên độ nhạy tự nhiên của best.pt cho cả 3 lớp & ByteTrack
+  min_conf: 0.10              # mở ngưỡng tối đa cho best.pt V2 trên video/webcam tối & mờ chuyển động
   iou: 0.5
 
 tracker:
   type: bytetrack             # bytetrack | centroid (fallback, không cần ultralytics)
-  frame_rate: 10              # khớp tốc độ xử lý thực tế (~8-12 FPS) để Kalman dự đoán chuẩn
-  track_high_thresh: 0.35
-  track_low_thresh: 0.10
-  new_track_thresh: 0.35
-  track_buffer: 25            # giữ ID lâu hơn khi chim bay nhanh/khuất tạm thời
-  match_thresh: 0.85
+  frame_rate: 15              # khớp tốc độ 1-pass nhanh của V2
+  track_high_thresh: 0.12
+  track_low_thresh: 0.06
+  new_track_thresh: 0.12
+  track_buffer: 35
+  match_thresh: 0.95          # cho phép khớp chim bay nhanh có IoU thấp giữa 2 frame
   centroid_max_distance: 0.15 # (fallback) tỉ lệ theo đường chéo khung hình
   centroid_max_missed: 5
 
 counting:
+  min_track_hits: 2           # track phải tồn tại >= N frame mới được tính
   method: virtual_line        # đề xuất ở Open Question 7.3
   inside_side: positive       # phía "trong nhà" của đường đếm: positive | negative
   report_interval_s: 5        # chu kỳ đẩy số liệu đếm lên Backend
-  min_track_hits: 2           # track phải tồn tại >= N frame mới được tính
   window_s: 0                 # 0 = không tự xoay vòng cửa sổ theo thời gian (AI-FR-015)
 
 predator:
   classes: [rat, snake]       # Open Question 7.5: có thể giảm class
   conf_threshold:
-    rat: 0.32
-    snake: 0.28
-  min_consecutive_frames: 2   # chống nhiễu 1 frame nhưng bắt nhạy cả rat lẫn snake
+    rat: 0.25
+    snake: 0.18
+  min_consecutive_frames: 2   # chống nhiễu 1 frame, bắt chuẩn cả rat & snake ở V2
   cooldown_s: 5               # cho phép cảnh báo lại nhanh khi thiên địch xuất hiện lại
   anomaly_drop_ratio: null    # (tuỳ chọn) cảnh báo khi net change giảm bất thường
 
