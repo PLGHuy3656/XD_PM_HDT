@@ -1472,56 +1472,6 @@ async def proxy_ai_camera_stream(
     )
 
 
-async def _forward_ai_camera_control(
-    request: Request,
-    upstream_path: str,
-) -> Response:
-    """Forward camera control requests with X-Internal-Service-Key when configured."""
-    upstream_url = f"{settings.ai_service_url.rstrip('/')}/{upstream_path.lstrip('/')}"
-    if request.url.query:
-        upstream_url = f"{upstream_url}?{request.url.query}"
-
-    correlation_id = getattr(request.state, "correlation_id", "unknown-cid")
-    headers: Dict[str, str] = {"X-Correlation-ID": correlation_id}
-    content_type = request.headers.get("content-type")
-    if content_type:
-        headers["Content-Type"] = content_type
-    internal_key = (os.getenv("AI_INTERNAL_SERVICE_KEY") or os.getenv("INTERNAL_SERVICE_KEY") or "").strip()
-    if internal_key:
-        headers["X-Internal-Service-Key"] = internal_key
-
-    body = await request.body()
-    client = getattr(request.app.state, "http_client", None)
-    owns_client = False
-    if client is None:
-        client = httpx.AsyncClient()
-        owns_client = True
-
-    try:
-        upstream_resp = await client.request(
-            request.method,
-            upstream_url,
-            content=body,
-            headers=headers,
-            timeout=settings.ai_timeout_seconds,
-        )
-    except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Service Unavailable: AI control upstream unreachable",
-        ) from exc
-    finally:
-        if owns_client:
-            await client.aclose()
-
-    media_type = upstream_resp.headers.get("content-type", "application/json")
-    return Response(
-        content=upstream_resp.content,
-        status_code=upstream_resp.status_code,
-        media_type=media_type,
-    )
-
-
 @router.post(
     "/api/v1/ai/cameras/{camera_id}/start",
     tags=["AI Service - Cameras"],
@@ -1538,9 +1488,11 @@ async def proxy_ai_camera_start(
         request,
         locked_detail="Forbidden: AI camera control is restricted pending camera-to-farm resolver",
     )
-    return await _forward_ai_camera_control(
+    return await proxy_handler.forward(
         request=request,
+        upstream_base_url=settings.ai_service_url,
         upstream_path=f"/api/v1/ai/cameras/{canonical_camera_id}/start",
+        timeout=settings.ai_timeout_seconds,
     )
 
 
@@ -1560,9 +1512,11 @@ async def proxy_ai_camera_stop(
         request,
         locked_detail="Forbidden: AI camera control is restricted pending camera-to-farm resolver",
     )
-    return await _forward_ai_camera_control(
+    return await proxy_handler.forward(
         request=request,
+        upstream_base_url=settings.ai_service_url,
         upstream_path=f"/api/v1/ai/cameras/{canonical_camera_id}/stop",
+        timeout=settings.ai_timeout_seconds,
     )
 
 
@@ -1582,9 +1536,11 @@ async def proxy_ai_camera_frame(
         request,
         locked_detail="Forbidden: AI camera frame push is restricted pending camera-to-farm resolver",
     )
-    return await _forward_ai_camera_control(
+    return await proxy_handler.forward(
         request=request,
+        upstream_base_url=settings.ai_service_url,
         upstream_path=f"/api/v1/ai/cameras/{canonical_camera_id}/frame",
+        timeout=settings.ai_timeout_seconds,
     )
 
 
@@ -1604,9 +1560,11 @@ async def proxy_ai_camera_filter(
         request,
         locked_detail="Forbidden: AI camera filter control is restricted pending camera-to-farm resolver",
     )
-    return await _forward_ai_camera_control(
+    return await proxy_handler.forward(
         request=request,
+        upstream_base_url=settings.ai_service_url,
         upstream_path=f"/api/v1/ai/cameras/{canonical_camera_id}/filter",
+        timeout=settings.ai_timeout_seconds,
     )
 
 
