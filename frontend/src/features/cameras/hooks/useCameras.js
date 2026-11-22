@@ -28,7 +28,13 @@ function mapDetectionToBox(det, frame, idx) {
   const heightPct = Math.max(0, Math.min(100, ((y2 - y1) / frameH) * 100))
   const baseLabel = cls === 'swiftlet' ? 'Swiftlet' : cls.toUpperCase()
   const displayTrackId =
-    trackId != null ? (trackId >= 10000 ? trackId - 10000 : trackId) : null
+    trackId != null
+      ? trackId >= 10000
+        ? trackId - 10000
+        : trackId >= 5000
+          ? trackId - 5000
+          : trackId
+      : null
 
   return {
     id: trackId != null ? `track-${trackId}-${idx}` : `det-${idx}`,
@@ -36,6 +42,8 @@ function mapDetectionToBox(det, frame, idx) {
     label: displayTrackId != null ? `${baseLabel} #${displayTrackId}` : baseLabel,
     confidence,
     className: cls === 'swiftlet' ? 'swiftlet' : 'predator',
+    labelInsideTop: topPct < 9,
+    labelAlignRight: leftPct > 74,
     cx: leftPct + widthPct / 2,
     cy: topPct + heightPct / 2,
     style: {
@@ -83,9 +91,82 @@ export function useCameras(farmId = null, cameraId = null, { requireFarmId = fal
   const reconnectTimerRef = useRef(null)
   const trackTrailsRef = useRef(new Map())
   const lastFrameIdRef = useRef(0)
+  const lastNonEmptyBoxesRef = useRef({ boxes: [], ts: 0 })
   const alertSeqRef = useRef(0)
 
   const activeCameraId = cameraId || cameras[0]?.id || null
+
+  const applyDirectDetection = useCallback((targetCamId, data, msgCameraId = null) => {
+    if (!data || !targetCamId) return
+    const fid = Number(data.frameId ?? 0)
+    // Only ignore slight out-of-order jitter (1..5 frames); allow full stream/webcam restarts
+    if (fid > 2 && fid < lastFrameIdRef.current && lastFrameIdRef.current - fid <= 5) {
+      return
+    }
+    lastFrameIdRef.current = fid
+
+    const rawBoxes = Array.isArray(data.detections)
+      ? data.detections.map((d, i) => mapDetectionToBox(d, data.frame, i))
+      : []
+
+    const now = Date.now()
+    let boxes = rawBoxes
+    if (rawBoxes.length > 0) {
+      lastNonEmptyBoxesRef.current = { boxes: rawBoxes, ts: now }
+    } else if (
+      lastNonEmptyBoxesRef.current.boxes.length > 0 &&
+      now - lastNonEmptyBoxesRef.current.ts < 250
+    ) {
+      // Short 250ms visual persistence so fast-moving/blurred swiftlets never blink out on a 1-frame miss
+      boxes = lastNonEmptyBoxesRef.current.boxes
+    }
+
+    const trailsMap = trackTrailsRef.current
+    const seenIds = new Set()
+    const alpha = 0.65
+    for (const box of rawBoxes) {
+      if (box.trackId == null) continue
+      seenIds.add(box.trackId)
+      const prevEntry = trailsMap.get(box.trackId)
+      const smoothX = prevEntry ? alpha * box.cx + (1 - alpha) * prevEntry.smoothX : box.cx
+      const smoothY = prevEntry ? alpha * box.cy + (1 - alpha) * prevEntry.smoothY : box.cy
+      const updatedPts = [
+        ...(prevEntry ? prevEntry.points : []),
+        { x: smoothX, y: smoothY },
+      ].slice(-14)
+      trailsMap.set(box.trackId, {
+        className: box.className,
+        points: updatedPts,
+        smoothX,
+        smoothY,
+        missed: 0,
+      })
+    }
+    const nextTrails = []
+    for (const [key, entry] of trailsMap.entries()) {
+      if (!seenIds.has(key)) {
+        entry.missed += 1
+        if (entry.missed > 4) {
+          trailsMap.delete(key)
+          continue
+        }
+      }
+      if (entry.points.length >= 2) {
+        nextTrails.push({
+          id: key,
+          className: entry.className,
+          points: entry.points.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '),
+        })
+      }
+    }
+    setCameras((prev) =>
+      prev.map((c) =>
+        c.id === targetCamId || (msgCameraId && c.code === msgCameraId)
+          ? { ...c, detections: boxes, trackTrails: nextTrails }
+          : c,
+      ),
+    )
+  }, [])
 
   const fetchCameras = useCallback(async (signal) => {
     try {
@@ -223,6 +304,7 @@ export function useCameras(farmId = null, cameraId = null, { requireFarmId = fal
   useEffect(() => {
     trackTrailsRef.current.clear()
     lastFrameIdRef.current = 0
+    lastNonEmptyBoxesRef.current = { boxes: [], ts: 0 }
     setActivePredatorAlert(null)
     if (USE_MOCK || !activeCameraId) return undefined
 
@@ -247,60 +329,7 @@ export function useCameras(farmId = null, cameraId = null, { requireFarmId = fal
           if (!msgType || !data) return
 
           if (msgType === 'detection.updated') {
-            const fid = Number(data.frameId ?? 0)
-            if (fid > 2 && fid < lastFrameIdRef.current) {
-              return
-            }
-            lastFrameIdRef.current = fid
-
-            const boxes = Array.isArray(data.detections)
-              ? data.detections.map((d, i) => mapDetectionToBox(d, data.frame, i))
-              : []
-            const trailsMap = trackTrailsRef.current
-            const seenIds = new Set()
-            const alpha = 0.65
-            for (const box of boxes) {
-              if (box.trackId == null) continue
-              seenIds.add(box.trackId)
-              const prevEntry = trailsMap.get(box.trackId)
-              const smoothX = prevEntry ? alpha * box.cx + (1 - alpha) * prevEntry.smoothX : box.cx
-              const smoothY = prevEntry ? alpha * box.cy + (1 - alpha) * prevEntry.smoothY : box.cy
-              const updatedPts = [
-                ...(prevEntry ? prevEntry.points : []),
-                { x: smoothX, y: smoothY },
-              ].slice(-14)
-              trailsMap.set(box.trackId, {
-                className: box.className,
-                points: updatedPts,
-                smoothX,
-                smoothY,
-                missed: 0,
-              })
-            }
-            const nextTrails = []
-            for (const [key, entry] of trailsMap.entries()) {
-              if (!seenIds.has(key)) {
-                entry.missed += 1
-                if (entry.missed > 4) {
-                  trailsMap.delete(key)
-                  continue
-                }
-              }
-              if (entry.points.length >= 2) {
-                nextTrails.push({
-                  id: key,
-                  className: entry.className,
-                  points: entry.points.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '),
-                })
-              }
-            }
-            setCameras((prev) =>
-              prev.map((c) =>
-                c.id === activeCameraId || c.code === msg.cameraId
-                  ? { ...c, detections: boxes, trackTrails: nextTrails }
-                  : c,
-              ),
-            )
+            applyDirectDetection(activeCameraId, data, msg.cameraId)
           } else if (msgType === 'count.updated') {
             const entries = data.entryCount ?? 0
             const exits = data.exitCount ?? 0
@@ -363,11 +392,12 @@ export function useCameras(farmId = null, cameraId = null, { requireFarmId = fal
         wsRef.current = null
       }
     }
-  }, [activeCameraId])
+  }, [activeCameraId, applyDirectDetection])
 
   const startCamera = useCallback(async (targetId, body = {}) => {
     trackTrailsRef.current.clear()
     lastFrameIdRef.current = 0
+    lastNonEmptyBoxesRef.current = { boxes: [], ts: 0 }
     setActivePredatorAlert(null)
     setCameras((prev) =>
       prev.map((c) =>
@@ -385,6 +415,8 @@ export function useCameras(farmId = null, cameraId = null, { requireFarmId = fal
   const stopCamera = useCallback(async (targetId) => {
     const res = await camerasApi.stopCamera(targetId)
     trackTrailsRef.current.clear()
+    lastFrameIdRef.current = 0
+    lastNonEmptyBoxesRef.current = { boxes: [], ts: 0 }
     setActivePredatorAlert(null)
     setCameras((prev) =>
       prev.map((c) =>
@@ -410,6 +442,7 @@ export function useCameras(farmId = null, cameraId = null, { requireFarmId = fal
     refetch: () => fetchCameras(),
     startCamera,
     stopCamera,
+    applyDirectDetection,
   }
 }
 

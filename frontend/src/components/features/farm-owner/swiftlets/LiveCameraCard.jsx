@@ -8,6 +8,7 @@ const SOURCE_PRESETS = [
   { label: 'Ảnh / Video từ máy', value: 'local-file' },
   { label: 'Camera thực (RTSP)', value: 'rtsp://mediamtx:8554/cam01' },
   { label: 'Video mẫu 10s', value: 'ai-pipeline/data/samples/10s.mp4' },
+  { label: 'Video mẫu 15s', value: 'ai-pipeline/data/samples/15s.mp4' },
   { label: 'Video mẫu 38s', value: 'ai-pipeline/data/samples/38s.mp4' },
   { label: 'Ảnh mẫu thiên địch', value: 'ai-pipeline/data/samples/predators' },
 ]
@@ -38,10 +39,21 @@ function DetectionBox({
   className = '',
   label,
   confidence,
+  labelInsideTop = false,
+  labelAlignRight = false,
   style,
 }) {
+  const boxClasses = [
+    'swiftlet-detection-box',
+    className,
+    labelInsideTop ? 'label-inside-top' : '',
+    labelAlignRight ? 'label-align-right' : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+
   return (
-    <div className={`swiftlet-detection-box ${className}`} style={style}>
+    <div className={boxClasses} style={style}>
       <span>
         {label} · {confidence}%
       </span>
@@ -78,6 +90,7 @@ function LiveCameraCard({
   onCameraChange = () => {},
   onStartCamera,
   onStopCamera,
+  onDirectDetection,
   activePredatorAlert = null,
   onDismissPredatorAlert,
   streamVersion = 1,
@@ -220,9 +233,12 @@ function LiveCameraCard({
         async (blob) => {
           try {
             if (blob) {
-              await camerasApi.pushCameraFrame(camId, blob, {
+              const detRes = await camerasApi.pushCameraFrame(camId, blob, {
                 params: strictFilterRef.current ? { strict: 'true' } : undefined,
               })
+              if (detRes && onDirectDetection) {
+                onDirectDetection(camId, detRes)
+              }
             }
           } catch {
             // Ignore transient frame drop
@@ -231,9 +247,9 @@ function LiveCameraCard({
           }
         },
         'image/jpeg',
-        0.85,
+        0.9,
       )
-    }, 160)
+    }, 80)
   }
 
   async function handleToggleAi() {
@@ -273,9 +289,17 @@ function LiveCameraCard({
           const opts = {
             params: strictFilterRef.current ? { strict: 'true' } : undefined,
           }
-          await camerasApi.pushCameraFrame(selectedCamera.id, localFile, opts)
+          const detRes = await camerasApi.pushCameraFrame(selectedCamera.id, localFile, opts)
+          if (detRes && onDirectDetection) {
+            onDirectDetection(selectedCamera.id, detRes)
+          }
           setTimeout(() => {
-            camerasApi.pushCameraFrame(selectedCamera.id, localFile, opts).catch(() => {})
+            camerasApi
+              .pushCameraFrame(selectedCamera.id, localFile, opts)
+              .then((res2) => {
+                if (res2 && onDirectDetection) onDirectDetection(selectedCamera.id, res2)
+              })
+              .catch(() => {})
           }, 180)
         }
       } else if (!isOnline && onStartCamera) {
@@ -575,6 +599,8 @@ function LiveCameraCard({
                   className={detection.className}
                   label={detection.label}
                   confidence={detection.confidence}
+                  labelInsideTop={detection.labelInsideTop}
+                  labelAlignRight={detection.labelAlignRight}
                   style={detection.style}
                 />
               ))}
