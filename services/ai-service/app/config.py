@@ -238,6 +238,28 @@ class Settings(BaseSettings):
         ),
         validation_alias=AliasChoices("ai_demo_video_path", "AI_DEMO_VIDEO_PATH"),
     )
+    # INT05-B: built-in 15-second real infrared swiftlet & predator demo video (server-side only)
+    ai_sample_15s_video_path: str = Field(
+        default_factory=lambda: str(
+            (AI_PIPELINE_DIR / "data" / "samples" / "15s.mp4").resolve()
+        ),
+        validation_alias=AliasChoices("ai_sample_15s_video_path", "AI_SAMPLE_15S_VIDEO_PATH"),
+    )
+    # INT05-A: optional model path override for instant V2 <-> V1 rollback
+    ai_model_path: str = Field(
+        default="",
+        validation_alias=AliasChoices("ai_model_path", "AI_MODEL_PATH"),
+    )
+    # INT05-B Safety Gates: prevent demo video sessions (DEMO_VIDEO / SAMPLE_15S) from sending
+    # real external FCM push alerts or polluting production NiFi Analytics counts unless explicitly enabled
+    ai_demo_publish_external_alerts: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("ai_demo_publish_external_alerts", "AI_DEMO_PUBLISH_EXTERNAL_ALERTS"),
+    )
+    ai_analytics_include_demo_counts: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("ai_analytics_include_demo_counts", "AI_ANALYTICS_INCLUDE_DEMO_COUNTS"),
+    )
     ai_local_frame_max_bytes: int = Field(
         default=1_500_000,
         validation_alias=AliasChoices("ai_local_frame_max_bytes", "AI_LOCAL_FRAME_MAX_BYTES"),
@@ -280,8 +302,11 @@ class Settings(BaseSettings):
     ai_allowed_model_paths: list[str] = Field(
         default_factory=lambda: [
             str((AI_PIPELINE_DIR / "models" / "best.pt").resolve()),
+            str((AI_PIPELINE_DIR / "models" / "best_v1_backup.pt").resolve()),
             "ai-pipeline/models/best.pt",
+            "ai-pipeline/models/best_v1_backup.pt",
             "models/best.pt",
+            "models/best_v1_backup.pt",
         ],
         validation_alias=AliasChoices("ai_allowed_model_paths", "AI_ALLOWED_MODEL_PATHS"),
     )

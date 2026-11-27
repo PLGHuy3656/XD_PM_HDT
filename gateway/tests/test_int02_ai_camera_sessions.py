@@ -67,6 +67,10 @@ def env(monkeypatch):
             })
             if url.endswith("/frames"):
                 return httpx.Response(202, json={"accepted": True})
+            if url.endswith("/frame.jpg"):
+                return httpx.Response(200, content=JPEG, headers={"Content-Type": "image/jpeg"})
+            if url.endswith("/filter"):
+                return httpx.Response(200, json={"cameraId": url.split("/cameras/")[-1].split("/")[0], "strict": True})
             if "/uploads" in url:
                 return httpx.Response(200, json={"cameraId": url.split("/cameras/")[-1].split("/")[0], "status": "STARTING", "sourceMode": "UPLOADED_VIDEO"})
             if "/api/v1/ai/events" in url:
@@ -224,3 +228,30 @@ def test_farm_events_technician_assigned_only(env):
     c, _ = env
     assert c.get(f"/api/v1/ai/farms/{FARM_A}/events", headers=_h(TECH_A, "TECHNICIAN")).status_code == 200
     assert c.get(f"/api/v1/ai/farms/{FARM_B}/events", headers=_h(TECH_A, "TECHNICIAN")).status_code == 403
+
+
+def test_int05_sample_15s_session_frame_jpeg_and_filter_rbac(env):
+    c, s = env
+    # 1. Start SAMPLE_15S session -> forwards authoritative farm/zone + internal key
+    r = c.post("/api/v1/ai/cameras/CAM-01/session", json={"mode": "SAMPLE_15S"}, headers=_h(OWNER_A, "FARM_OWNER"))
+    assert r.status_code == 200, r.text
+    call = s["ai_calls"][-1]
+    assert call["url"].endswith("/api/v1/ai/cameras/CAM-01/sessions")
+    assert call["body"] == {"mode": "SAMPLE_15S", "farmId": FARM_A, "zoneId": "ZONE-A1"}
+    assert call["key"] == AI_KEY
+
+    # 2. Header-authenticated /frame.jpg allowed for owner, denied for cross-farm owner and unauthenticated
+    f_ok = c.get("/api/v1/ai/cameras/CAM-01/frame.jpg", headers=_h(OWNER_A, "FARM_OWNER"))
+    assert f_ok.status_code == 200
+    assert f_ok.content == JPEG
+    assert c.get("/api/v1/ai/cameras/CAM-01/frame.jpg", headers=_h(OWNER_B, "FARM_OWNER")).status_code == 403
+    assert c.get("/api/v1/ai/cameras/CAM-01/frame.jpg").status_code == 401
+
+    # 3. /filter strict toggle allowed for owner/tech, denied for cross-farm owner, validates body
+    flt_ok = c.post("/api/v1/ai/cameras/CAM-01/filter", json={"strict": True}, headers=_h(OWNER_A, "FARM_OWNER"))
+    assert flt_ok.status_code == 200
+    assert s["ai_calls"][-1]["body"] == {"strict": True}
+    assert s["ai_calls"][-1]["key"] == AI_KEY
+    assert c.post("/api/v1/ai/cameras/CAM-01/filter", json={"strict": True}, headers=_h(OWNER_B, "FARM_OWNER")).status_code == 403
+    assert c.post("/api/v1/ai/cameras/CAM-01/filter", json={"strict": "yes"}, headers=_h(OWNER_A, "FARM_OWNER")).status_code == 422
+

@@ -230,6 +230,8 @@ class AIEvent(CanonicalModel):
     confidence: float = Field(..., ge=0.0, le=1.0)
     bbox: BoundingBox
     snapshot: Optional[str] = None
+    # INT05-B (optional, backward compatible): provenance mode of the frame source (e.g. SAMPLE_15S, DEMO_VIDEO)
+    sourceMode: Optional[str] = None
 
     @field_validator("eventId", "cameraId")
     @classmethod
