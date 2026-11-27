@@ -1,9 +1,12 @@
 /**
- * INT02: live AI runtime for ONE camera through the Gateway (camera ownership enforced there).
+ * INT02 / INT05: live AI runtime for ONE camera through the Gateway (camera ownership enforced there).
  *
  * - Polls status / latest counts / latest detections every 2s while mounted.
  * - Never invents data: 404 (no AI session yet) -> sessionState 'NONE'; 502/503/504/network ->
  *   'UNAVAILABLE'; 403 -> 'FORBIDDEN'.
+ * - INT05-B (SAMPLE_15S): plays built-in 15s infrared swiftlet/predator demo video on the AI Service
+ *   and fetches the latest JPEG frame via standard Authorization: Bearer header (never query-string JWT)
+ *   with automatic ObjectURL cleanup on frame swap / stop / unmount.
  * - Webcam (LOCAL_CAMERA): browser MediaDevices -> JPEG frames at <= 4 FPS (640x480) -> Gateway
  *   -> AI pipeline. Frames are only sent while the user keeps the camera session on; tracks are
  *   stopped and the AI session is stopped when the user stops or leaves the page. Nothing is
@@ -15,7 +18,8 @@ import { ENDPOINTS } from '../../../api/endpoints.js'
 import { API_BASE_URL } from '../../../api/config.js'
 import { getAuthToken } from '../../../api/client.js'
 
-const POLL_MS = 2000
+const POLL_MS = 1000
+const FRAME_PREVIEW_MS = 160 // ~6 FPS header-authenticated frame fetch for SAMPLE_15S / DEMO_VIDEO
 const FRAME_INTERVAL_MS = 250 // 4 FPS upper bound (AI rate limit 0.15s)
 const FRAME_W = 640
 const FRAME_H = 480
@@ -47,7 +51,13 @@ export function useCameraAiRuntime(cameraId) {
   const [webcam, setWebcam] = useState({ state: 'OFF', error: null, sent: 0, rejected: 0 })
   const [actionError, setActionError] = useState(null)
   const [upload, setUpload] = useState(UPLOAD_IDLE)
+  const [strictFilter, setStrictFilter] = useState(false)
+  const [framePreviewUrl, setFramePreviewUrl] = useState(null)
+  const [activePredatorAlert, setActivePredatorAlert] = useState(null)
+
   const objectUrlRef = useRef(null)
+  const framePreviewUrlRef = useRef(null)
+  const frameInFlightRef = useRef(false)
   const streamRef = useRef(null)
   const timerRef = useRef(null)
   const inFlightRef = useRef(false)
@@ -58,6 +68,14 @@ export function useCameraAiRuntime(cameraId) {
     cameraRef.current = cameraId
   }, [cameraId])
 
+  const releaseFramePreview = useCallback(() => {
+    if (framePreviewUrlRef.current) {
+      URL.revokeObjectURL(framePreviewUrlRef.current)
+      framePreviewUrlRef.current = null
+    }
+    setFramePreviewUrl(null)
+  }, [])
+
   const load = useCallback(async (id, signal) => {
     const [status, counts, detection] = await Promise.allSettled([
       camerasApi.getCameraStatus(id, { signal, retries: 0 }),
@@ -66,13 +84,33 @@ export function useCameraAiRuntime(cameraId) {
     ])
     if (signal?.aborted) return
     const sessionState = status.status === 'fulfilled' ? 'ACTIVE' : classify(status.reason)
+    const detVal = detection.status === 'fulfilled' ? detection.value : null
+
+    // INT05-A/B: detect active predator in latest detection frame to surface visual alert banner
+    if (sessionState === 'ACTIVE' && detVal && Array.isArray(detVal.detections)) {
+      const predatorDet = detVal.detections.find((d) => {
+        const cls = String(d.class || d.cls || '').toLowerCase()
+        return cls === 'rat' || cls === 'snake'
+      })
+      if (predatorDet) {
+        const cls = String(predatorDet.class || predatorDet.cls || '').toLowerCase()
+        setActivePredatorAlert({
+          predatorClass: cls,
+          title: cls === 'rat' ? 'CẢNH BÁO THIÊN ĐỊCH: PHÁT HIỆN CHUỘT (RAT)' : 'CẢNH BÁO THIÊN ĐỊCH: PHÁT HIỆN RẮN (SNAKE)',
+          confidence: Math.round(Number(predatorDet.confidence || 0) * 100),
+          frameId: detVal.frameId,
+          capturedAt: detVal.capturedAt,
+        })
+      }
+    }
+
     setEntry({
       cameraId: id,
       data: {
         sessionState,
         status: status.status === 'fulfilled' ? status.value : null,
         counts: counts.status === 'fulfilled' ? counts.value : null,
-        detection: detection.status === 'fulfilled' ? detection.value : null,
+        detection: detVal,
         error: status.status === 'rejected' && sessionState !== 'NONE' ? status.reason?.message || 'AI error' : null,
         fetchedAt: new Date().toISOString(),
       },
@@ -90,6 +128,62 @@ export function useCameraAiRuntime(cameraId) {
       clearInterval(t)
     }
   }, [cameraId, load])
+
+  // INT05-B: Header-authenticated frame preview loop for server-side video modes (SAMPLE_15S / DEMO_VIDEO).
+  // Never passes JWT in URL query string; revokes old ObjectURLs immediately to prevent memory leaks.
+  const currentStatus = entry.cameraId === cameraId ? entry.data?.status : null
+  const isServerVideoRunning =
+    Boolean(cameraId) &&
+    entry.cameraId === cameraId &&
+    entry.data?.sessionState === 'ACTIVE' &&
+    ['STARTING', 'ONLINE', 'DEGRADED'].includes(currentStatus?.status) &&
+    ['SAMPLE_15S', 'DEMO_VIDEO'].includes(currentStatus?.sourceMode)
+
+  useEffect(() => {
+    if (!isServerVideoRunning || !cameraId) {
+      releaseFramePreview()
+      return undefined
+    }
+    let cancelled = false
+    const abortCtrl = new AbortController()
+
+    const fetchFrame = async () => {
+      if (cancelled || frameInFlightRef.current) return
+      frameInFlightRef.current = true
+      try {
+        const resp = await fetch(`${API_BASE_URL || ''}${ENDPOINTS.AI.CAMERA_FRAME_JPEG(cameraId)}`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${getAuthToken()}` },
+          cache: 'no-store',
+          signal: abortCtrl.signal,
+        })
+        if (!cancelled && resp.ok) {
+          const blob = await resp.blob()
+          if (!cancelled && blob && blob.size > 0) {
+            const nextUrl = URL.createObjectURL(blob)
+            if (framePreviewUrlRef.current) {
+              URL.revokeObjectURL(framePreviewUrlRef.current)
+            }
+            framePreviewUrlRef.current = nextUrl
+            setFramePreviewUrl(nextUrl)
+          }
+        }
+      } catch {
+        // Ignore transient frame fetch cancellation
+      } finally {
+        frameInFlightRef.current = false
+      }
+    }
+
+    fetchFrame()
+    const intervalId = setInterval(fetchFrame, FRAME_PREVIEW_MS)
+    return () => {
+      cancelled = true
+      abortCtrl.abort()
+      clearInterval(intervalId)
+      frameInFlightRef.current = false
+    }
+  }, [cameraId, isServerVideoRunning, releaseFramePreview])
 
   const stopWebcamCapture = useCallback(() => {
     if (timerRef.current) clearInterval(timerRef.current)
@@ -145,6 +239,7 @@ export function useCameraAiRuntime(cameraId) {
   // INT02-F02: user-selected local MP4 -> authenticated upload -> real AI pipeline (one pass)
   const startUpload = useCallback(async (file) => {
     setActionError(null)
+    setActivePredatorAlert(null)
     if (!file) return
     const isMp4 = file.type === 'video/mp4' || /\.mp4$/i.test(file.name || '')
     const sizeMB = Math.round((file.size / (1024 * 1024)) * 10) / 10
@@ -157,6 +252,7 @@ export function useCameraAiRuntime(cameraId) {
       return
     }
     stopWebcamCapture()
+    releaseFramePreview()
     setWebcam({ state: 'OFF', error: null, sent: 0, rejected: 0 })
     releaseUploadPreview()
     setUpload({ ...UPLOAD_IDLE, state: 'UPLOADING', fileName: file.name, sizeMB })
@@ -192,10 +288,27 @@ export function useCameraAiRuntime(cameraId) {
     objectUrlRef.current = URL.createObjectURL(file)
     setUpload({ state: 'PROCESSING', fileName: file.name, sizeMB, objectUrl: objectUrlRef.current, error: null })
     load(cameraId)
+  }, [cameraId, load, releaseFramePreview, releaseUploadPreview, stopWebcamCapture])
+
+  // INT05-B: start built-in 15-second real infrared swiftlet & predator demo video
+  const startSample15s = useCallback(async () => {
+    setActionError(null)
+    setActivePredatorAlert(null)
+    releaseUploadPreview()
+    setUpload(UPLOAD_IDLE)
+    stopWebcamCapture()
+    setWebcam({ state: 'OFF', error: null, sent: 0, rejected: 0 })
+    try {
+      await camerasApi.startSession(cameraId, 'SAMPLE_15S')
+      load(cameraId)
+    } catch (err) {
+      setActionError(err?.message || 'Không khởi chạy được video mẫu 15s.')
+    }
   }, [cameraId, load, releaseUploadPreview, stopWebcamCapture])
 
   const startDemo = useCallback(async () => {
     setActionError(null)
+    setActivePredatorAlert(null)
     releaseUploadPreview()
     setUpload(UPLOAD_IDLE)
     stopWebcamCapture()
@@ -208,9 +321,26 @@ export function useCameraAiRuntime(cameraId) {
     }
   }, [cameraId, load, releaseUploadPreview, stopWebcamCapture])
 
+  const toggleStrictFilter = useCallback(async () => {
+    const next = !strictFilter
+    setStrictFilter(next)
+    if (!cameraId) return
+    try {
+      await camerasApi.setCameraFilter(cameraId, next)
+    } catch {
+      // If session is not started yet, strictFilter will apply once started or toggled again
+    }
+  }, [cameraId, strictFilter])
+
+  const dismissPredatorAlert = useCallback(() => {
+    setActivePredatorAlert(null)
+  }, [])
+
   const startWebcam = useCallback(async (videoElement) => {
     setActionError(null)
+    setActivePredatorAlert(null)
     releaseUploadPreview()
+    releaseFramePreview()
     setUpload(UPLOAD_IDLE)
     videoElRef.current = videoElement
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -257,11 +387,13 @@ export function useCameraAiRuntime(cameraId) {
     setWebcam({ state: 'STREAMING', error: null, sent: 0, rejected: 0 })
     timerRef.current = setInterval(sendFrame, FRAME_INTERVAL_MS)
     load(cameraId)
-  }, [cameraId, load, releaseUploadPreview, sendFrame, stopWebcamCapture])
+  }, [cameraId, load, releaseFramePreview, releaseUploadPreview, sendFrame, stopWebcamCapture])
 
   const stopSession = useCallback(async () => {
     setActionError(null)
+    setActivePredatorAlert(null)
     stopWebcamCapture()
+    releaseFramePreview()
     setUpload((u) => (u.state === 'PROCESSING' || u.state === 'UPLOADING' ? { ...u, state: 'CANCELLED', error: 'Phiên phân tích video đã bị hủy.' } : u))
     setWebcam((w) => ({ ...w, state: 'OFF' }))
     try {
@@ -270,7 +402,7 @@ export function useCameraAiRuntime(cameraId) {
       if (classify(err) !== 'NONE') setActionError(err?.message || 'Không dừng được phiên AI.')
     }
     load(cameraId)
-  }, [cameraId, load, stopWebcamCapture])
+  }, [cameraId, load, releaseFramePreview, stopWebcamCapture])
 
   // Leaving the page / switching camera: release the webcam and end its AI session
   useEffect(() => {
@@ -279,6 +411,8 @@ export function useCameraAiRuntime(cameraId) {
       stopWebcamCapture()
       if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current)
       objectUrlRef.current = null
+      if (framePreviewUrlRef.current) URL.revokeObjectURL(framePreviewUrlRef.current)
+      framePreviewUrlRef.current = null
       if (hadStream && cameraId) camerasApi.stopSession(cameraId).catch(() => {})
     }
   }, [cameraId, stopWebcamCapture])
@@ -294,11 +428,17 @@ export function useCameraAiRuntime(cameraId) {
     fetchedAt: data?.fetchedAt || null,
     webcam,
     upload,
+    strictFilter,
+    framePreviewUrl,
+    activePredatorAlert,
     actionError,
+    startSample15s,
     startDemo,
     startUpload,
     startWebcam,
     stopSession,
+    toggleStrictFilter,
+    dismissPredatorAlert,
   }
 }
 

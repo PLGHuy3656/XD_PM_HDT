@@ -7,6 +7,7 @@ import EnvironmentSelect from '../../../components/ui/Select'
 import BirdStatsCards from '../../../components/features/farm-owner/swiftlets/BirdStatsCards'
 import BirdTrendChart from '../../../components/features/farm-owner/swiftlets/BirdTrendChart'
 import LiveCameraCard from '../../../components/features/farm-owner/swiftlets/LiveCameraCard'
+import AudioAttractionPanel from '../../../components/features/farm-owner/swiftlets/AudioAttractionPanel'
 import AIEventsTable from '../../../components/features/farm-owner/swiftlets/AIEventsTable'
 import { LoadingSpinner, ErrorMessage } from '../../../components/common/feedback/index.js'
 
@@ -237,6 +238,8 @@ function SwiftletsPage() {
               <LiveCameraCard camera={selectedCamera} ai={USE_MOCK ? null : ai} />
               <BirdTrendChart data={USE_MOCK ? defaultMockTrend : []} />
             </div>
+
+            <AudioAttractionPanel />
 
             <AIEventsTable events={eventRows} state={USE_MOCK ? 'OK' : aiEvents.state} />
           </>

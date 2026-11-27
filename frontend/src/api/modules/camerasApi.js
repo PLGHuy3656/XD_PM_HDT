@@ -67,9 +67,9 @@ export const camerasApi = {
   },
 
   /**
-   * INT02: start a DEMO_VIDEO or LOCAL_CAMERA AI session (Gateway resolves farm/zone itself)
+   * INT02 / INT05: start a DEMO_VIDEO, SAMPLE_15S or LOCAL_CAMERA AI session (Gateway resolves farm/zone itself)
    * @param {string} cameraId - camera node_id
-   * @param {'DEMO_VIDEO'|'LOCAL_CAMERA'} mode
+   * @param {'DEMO_VIDEO'|'SAMPLE_15S'|'LOCAL_CAMERA'} mode
    */
   async startSession(cameraId, mode, options = {}) {
     return apiClient.post(ENDPOINTS.AI.CAMERA_SESSION(cameraId), { mode }, options)
@@ -81,6 +81,15 @@ export const camerasApi = {
    */
   async stopSession(cameraId, options = {}) {
     return apiClient.post(ENDPOINTS.AI.CAMERA_SESSION_STOP(cameraId), {}, options)
+  },
+
+  /**
+   * INT05-A: toggle live strict anti-noise filter mode for an active camera pipeline
+   * @param {string} cameraId
+   * @param {boolean} strict
+   */
+  async setCameraFilter(cameraId, strict, options = {}) {
+    return apiClient.post(ENDPOINTS.AI.CAMERA_FILTER(cameraId), { strict: Boolean(strict) }, options)
   },
 }
 
