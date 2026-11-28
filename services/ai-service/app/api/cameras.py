@@ -215,6 +215,8 @@ class CameraStartRequest(BaseModel):
     farmId: Optional[str] = Field(default=None)
     zoneId: Optional[str] = Field(default=None)
     strict: bool = Field(default=False)
+    line: Optional[List[List[float]]] = Field(default=None)
+    insideSide: Optional[str] = Field(default=None)
 
 
 def _resolve_media_path(raw: str) -> str:
@@ -340,6 +342,27 @@ def start_camera_pipeline(
     effective_repeat = 1 if (is_live_stream or is_video_file) else req.repeat
     effective_fps = 0.0 if is_live_stream else req.fps
 
+    effective_line: tuple[tuple[float, float], tuple[float, float]] = ((0.10, 0.55), (0.90, 0.55))
+    effective_inside_side: str = "positive"
+    src_name = FilePath(resolved_source).name.lower()
+    if src_name == "fcount1.mp4":
+        effective_line = ((0.52, 0.08), (0.52, 0.92))
+        effective_inside_side = "negative"
+    elif src_name == "15s.mp4":
+        effective_line = ((0.45, 0.15), (0.45, 0.50))
+        effective_inside_side = "positive"
+    elif src_name in ("10s.mp4", "38s.mp4"):
+        effective_line = ((0.10, 0.35), (0.90, 0.35))
+        effective_inside_side = "positive"
+
+    if req.line and len(req.line) == 2 and len(req.line[0]) == 2 and len(req.line[1]) == 2:
+        effective_line = (
+            (max(0.0, min(1.0, float(req.line[0][0]))), max(0.0, min(1.0, float(req.line[0][1])))),
+            (max(0.0, min(1.0, float(req.line[1][0]))), max(0.0, min(1.0, float(req.line[1][1])))),
+        )
+    if req.insideSide in ("positive", "negative"):
+        effective_inside_side = req.insideSide
+
     try:
         runtime_manager.start_source_in_background(
             camera_id=cameraId,
@@ -350,6 +373,8 @@ def start_camera_pipeline(
             fps=effective_fps,
             farm_id=farm_id,
             zone_id=zone_id,
+            line=effective_line,
+            inside_side=effective_inside_side,
             strict=req.strict,
         )
     except FileNotFoundError as exc:

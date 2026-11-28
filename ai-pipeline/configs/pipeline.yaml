@@ -1,7 +1,7 @@
 # SwiftletCare AI pipeline - cấu hình chung (AI-FR-002, AI-NFR-005)
 model:
   path: models/best.pt        # YOLO26, classes: 0 swiftlet, 1 rat, 2 snake
-  imgsz: 960                  # 960 tăng gấp đôi khả năng bắt chim nhỏ/mờ trên video FullHD (~14 FPS trên CPU)
+  imgsz: 640                  # khớp đúng kích thước train 640x640 kết hợp SAHI 2x2 tiles trong detection_guard.py
   device: auto                # auto | cpu | cuda:0
   half: false
   min_conf: 0.10              # mở ngưỡng tối đa cho best.pt V2 trên video/webcam tối & mờ chuyển động
@@ -28,9 +28,9 @@ counting:
 predator:
   classes: [rat, snake]       # Open Question 7.5: có thể giảm class
   conf_threshold:
-    rat: 0.25
-    snake: 0.18
-  min_consecutive_frames: 2   # chống nhiễu 1 frame, bắt chuẩn cả rat & snake ở V2
+    rat: 0.48
+    snake: 0.30
+  min_consecutive_frames: 3   # yêu cầu 3 frame liên tiếp để chống báo giả chim bay mờ thành chuột
   cooldown_s: 5               # cho phép cảnh báo lại nhanh khi thiên địch xuất hiện lại
   anomaly_drop_ratio: null    # (tuỳ chọn) cảnh báo khi net change giảm bất thường
 

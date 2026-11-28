@@ -7,11 +7,60 @@ const SOURCE_PRESETS = [
   { label: 'Webcam', value: 'browser-webcam' },
   { label: 'Ảnh / Video từ máy', value: 'local-file' },
   { label: 'Camera thực (RTSP)', value: 'rtsp://mediamtx:8554/cam01' },
-  { label: 'Video mẫu 10s', value: 'ai-pipeline/data/samples/10s.mp4' },
+  { label: 'Video mẫu Đếm chim (fcount1)', value: 'ai-pipeline/data/samples/fcount1.mp4' },
   { label: 'Video mẫu 15s', value: 'ai-pipeline/data/samples/15s.mp4' },
+  { label: 'Video mẫu 10s', value: 'ai-pipeline/data/samples/10s.mp4' },
   { label: 'Video mẫu 38s', value: 'ai-pipeline/data/samples/38s.mp4' },
   { label: 'Ảnh mẫu thiên địch', value: 'ai-pipeline/data/samples/predators' },
 ]
+
+const DEFAULT_LINES_BY_SOURCE = {
+  'ai-pipeline/data/samples/fcount1.mp4': {
+    line: [
+      [0.52, 0.08],
+      [0.52, 0.92],
+    ],
+    insideSide: 'negative',
+  },
+  'ai-pipeline/data/samples/15s.mp4': {
+    line: [
+      [0.45, 0.15],
+      [0.45, 0.5],
+    ],
+    insideSide: 'positive',
+  },
+}
+
+function getDefaultLineConfig(src) {
+  return (
+    DEFAULT_LINES_BY_SOURCE[src] || {
+      line: [
+        [0.1, 0.35],
+        [0.9, 0.35],
+      ],
+      insideSide: 'positive',
+    }
+  )
+}
+
+function loadSavedLineConfig(src) {
+  try {
+    const raw = localStorage.getItem(`swiftlet_line_${src}`)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (
+        Array.isArray(parsed?.line) &&
+        parsed.line.length === 2 &&
+        (parsed.insideSide === 'positive' || parsed.insideSide === 'negative')
+      ) {
+        return parsed
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return getDefaultLineConfig(src)
+}
 
 function playPredatorSiren() {
   try {
@@ -96,10 +145,13 @@ function LiveCameraCard({
   streamVersion = 1,
 }) {
   const [showBoxes, setShowBoxes] = useState(true)
+  const [showLine, setShowLine] = useState(false)
   const [soundEnabled, setSoundEnabled] = useState(true)
   const [strictFilter, setStrictFilter] = useState(false)
   const [streamError, setStreamError] = useState(false)
   const [sourceInput, setSourceInput] = useState('browser-webcam')
+  const [lineConfig, setLineConfig] = useState(() => loadSavedLineConfig('browser-webcam'))
+  const [draggingHandle, setDraggingHandle] = useState(null) // null | 0 | 1
   const [actionLoading, setActionLoading] = useState(false)
   const [webcamActive, setWebcamActive] = useState(false)
   const [localFile, setLocalFile] = useState(null)
@@ -108,6 +160,7 @@ function LiveCameraCard({
   const [localActive, setLocalActive] = useState(false)
   const [webcamError, setWebcamError] = useState(null)
 
+  const stageRef = useRef(null)
   const videoRef = useRef(null)
   const canvasRef = useRef(null)
   const mediaStreamRef = useRef(null)
@@ -118,6 +171,41 @@ function LiveCameraCard({
   useEffect(() => {
     strictFilterRef.current = strictFilter
   }, [strictFilter])
+
+  useEffect(() => {
+    setLineConfig(loadSavedLineConfig(sourceInput))
+  }, [sourceInput])
+
+  useEffect(() => {
+    if (draggingHandle === null) return undefined
+    const handleMove = (e) => {
+      const stage = stageRef.current
+      if (!stage) return
+      const rect = stage.getBoundingClientRect()
+      if (!rect.width || !rect.height) return
+      const nx = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / rect.width))
+      const ny = Math.max(0.02, Math.min(0.98, (e.clientY - rect.top) / rect.height))
+      setLineConfig((prev) => {
+        const nextLine = prev.line.map((pt, idx) =>
+          idx === draggingHandle ? [Number(nx.toFixed(3)), Number(ny.toFixed(3))] : pt,
+        )
+        const next = { ...prev, line: nextLine }
+        try {
+          localStorage.setItem(`swiftlet_line_${sourceInput}`, JSON.stringify(next))
+        } catch {
+          // ignore
+        }
+        return next
+      })
+    }
+    const handleUp = () => setDraggingHandle(null)
+    window.addEventListener('pointermove', handleMove)
+    window.addEventListener('pointerup', handleUp)
+    return () => {
+      window.removeEventListener('pointermove', handleMove)
+      window.removeEventListener('pointerup', handleUp)
+    }
+  }, [draggingHandle, sourceInput])
 
   const cameraList = cameras && cameras.length > 0 ? cameras : camera ? [camera] : []
 
@@ -307,6 +395,8 @@ function LiveCameraCard({
         await onStartCamera(selectedCamera.id, {
           source: sourceInput.trim() || 'ai-pipeline/data/samples/10s.mp4',
           strict: strictFilter,
+          line: lineConfig.line,
+          insideSide: lineConfig.insideSide,
         })
       }
     } catch (err) {
@@ -381,6 +471,40 @@ function LiveCameraCard({
 
             <span>ByteTrack & Khung</span>
           </label>
+
+          <label className="swiftlet-box-toggle" title="Bật/tắt và kéo thả 2 đầu mút A-B của đường đếm Vào/Ra">
+            <input
+              type="checkbox"
+              checked={showLine}
+              onChange={(event) => setShowLine(event.target.checked)}
+            />
+
+            <span>Đường đếm</span>
+          </label>
+
+          {showLine && (
+            <button
+              type="button"
+              className="swiftlet-sound-btn"
+              onClick={() => {
+                setLineConfig((prev) => {
+                  const next = {
+                    ...prev,
+                    insideSide: prev.insideSide === 'positive' ? 'negative' : 'positive',
+                  }
+                  try {
+                    localStorage.setItem(`swiftlet_line_${sourceInput}`, JSON.stringify(next))
+                  } catch {
+                    // ignore
+                  }
+                  return next
+                })
+              }}
+              title="Đảo chiều phía nào là VÀO (áp dụng khi bấm Bắt đầu AI)"
+            >
+              Đảo chiều Vào/Ra
+            </button>
+          )}
 
           <button
             type="button"
@@ -520,7 +644,7 @@ function LiveCameraCard({
         )}
 
         {isOnline ? (
-          <div className="swiftlet-camera-stage">
+          <div className="swiftlet-camera-stage" ref={stageRef}>
             {webcamActive ? (
               <video
                 ref={videoRef}
@@ -570,6 +694,78 @@ function LiveCameraCard({
                 </small>
               </div>
             )}
+
+            {showLine && (() => {
+              const [[ax, ay], [bx, by]] = lineConfig.line
+              const x1 = ax * 100
+              const y1 = ay * 100
+              const x2 = bx * 100
+              const y2 = by * 100
+              const mx = (x1 + x2) / 2
+              const my = (y1 + y2) / 2
+              const dx = x2 - x1
+              const dy = y2 - y1
+              const len = Math.hypot(dx, dy) || 1
+              // In image coords (y down), cross(a, b, p) > 0 is (-dy, +dx) normal side
+              const sign = lineConfig.insideSide === 'positive' ? 1 : -1
+              const nx = (-dy / len) * sign * 5.5
+              const ny = (dx / len) * sign * 5.5
+              return (
+                <>
+                  <svg
+                    className="swiftlet-count-line-overlay"
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    <line
+                      x1={x1}
+                      y1={y1}
+                      x2={x2}
+                      y2={y2}
+                      stroke="#22d3ee"
+                      strokeWidth="0.7"
+                      strokeDasharray="2.2 1.4"
+                    />
+                    <line
+                      x1={mx}
+                      y1={my}
+                      x2={mx + nx}
+                      y2={my + ny}
+                      stroke="#4ade80"
+                      strokeWidth="0.75"
+                    />
+                  </svg>
+                  <span
+                    className="swiftlet-count-dir-badge"
+                    style={{
+                      left: `${Math.max(4, Math.min(92, mx + nx))}%`,
+                      top: `${Math.max(6, Math.min(92, my + ny))}%`,
+                    }}
+                  >
+                    VÀO
+                  </span>
+                  {[0, 1].map((idx) => (
+                    <button
+                      key={`line-handle-${idx}`}
+                      type="button"
+                      className={`swiftlet-line-handle ${draggingHandle === idx ? 'dragging' : ''}`}
+                      style={{
+                        left: `${lineConfig.line[idx][0] * 100}%`,
+                        top: `${lineConfig.line[idx][1] * 100}%`,
+                      }}
+                      onPointerDown={(e) => {
+                        e.preventDefault()
+                        setDraggingHandle(idx)
+                      }}
+                      title={`Kéo điểm ${idx === 0 ? 'A' : 'B'} của đường đếm (áp dụng khi Bắt đầu AI)`}
+                    >
+                      {idx === 0 ? 'A' : 'B'}
+                    </button>
+                  ))}
+                </>
+              )
+            })()}
 
             {showBoxes && (selectedCamera.trackTrails || []).length > 0 && (
               <svg
