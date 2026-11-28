@@ -3,12 +3,14 @@ import { formatRelativeTime } from '../../../../features/telemetry/provenance.js
 import { AI_CLASS_LABEL, resolveAiCameraView } from '../../../../features/cameras/aiCameraState.js'
 
 /**
- * INT02: AI camera panel driven by the real AI Service (through the Gateway).
+ * INT02 / INT05: AI camera panel driven by the real AI Service (through the Gateway).
  *
- * Source modes are always explicit: DEMO VIDEO (synthetic fixture replayed on the AI Service),
- * LOCAL CAMERA (this computer's webcam, frames sent while the session is on), LAN CAMERA
- * (not provisioned in INT02) and UNAVAILABLE. No video is shown unless it is the real local
- * webcam preview; demo detections are drawn on a schematic canvas, never on a fake video.
+ * Source modes are always explicit:
+ * - SAMPLE_15S   (built-in 15-second real infrared swiftlet & predator demo video — INT05)
+ * - DEMO_VIDEO   (synthetic fixture replayed on the AI Service)
+ * - UPLOADED_VIDEO (user-uploaded MP4 processed once)
+ * - LOCAL_CAMERA (this computer's webcam, frames sent while the session is on)
+ * - UNAVAILABLE / OFFLINE.
  */
 const CLASS_LABEL = AI_CLASS_LABEL
 
@@ -24,19 +26,23 @@ function DetectionOverlay({ detection, width, height, className }) {
     const ctx = canvas.getContext('2d')
     ctx.clearRect(0, 0, w, h)
     ctx.lineWidth = Math.max(2, Math.round(w / 240))
-    ctx.font = `${Math.max(12, Math.round(w / 40))}px sans-serif`
+    ctx.font = `bold ${Math.max(12, Math.round(w / 42))}px sans-serif`
     for (const d of detection?.detections || []) {
       const b = d.bbox || {}
       const x1 = b.x1 ?? b.xMin ?? b.left ?? 0
       const y1 = b.y1 ?? b.yMin ?? b.top ?? 0
       const x2 = b.x2 ?? b.xMax ?? (b.left != null && b.width != null ? b.left + b.width : x1)
       const y2 = b.y2 ?? b.yMax ?? (b.top != null && b.height != null ? b.top + b.height : y1)
-      const color = d.class === 'swiftlet' ? '#2f9e6b' : '#c0392b'
+      const isSwiftlet = d.class === 'swiftlet'
+      const color = isSwiftlet ? '#2ecc71' : '#e74c3c'
       ctx.strokeStyle = color
       ctx.strokeRect(x1, y1, x2 - x1, y2 - y1)
-      const label = `${CLASS_LABEL[d.class] || d.class} ${(d.confidence * 100).toFixed(0)}%${d.trackId != null ? ` #${d.trackId}` : ''}`
+      const rawTrack = d.trackId
+      const displayTrack =
+        rawTrack != null ? (rawTrack >= 10000 ? rawTrack - 10000 : rawTrack) : null
+      const label = `${CLASS_LABEL[d.class] || d.class} ${(d.confidence * 100).toFixed(0)}%${displayTrack != null ? ` #${displayTrack}` : ''}`
       ctx.fillStyle = color
-      ctx.fillText(label, x1 + 4, Math.max(14, y1 - 6))
+      ctx.fillText(label, x1 + 4, Math.max(16, y1 - 6))
     }
   }, [detection, width, height])
   return <canvas ref={canvasRef} className={className} aria-label="Khung nhận diện AI" />
@@ -67,7 +73,12 @@ function LiveCameraCard({ camera, ai }) {
   const detection = running ? ai.detection : null
 
   return (
-    <section className="swiftlet-card swiftlet-camera-card ai-camera-card" data-testid="ai-camera-card" data-source-mode={sourceMode} data-session-state={ai.sessionState}>
+    <section
+      className="swiftlet-card swiftlet-camera-card ai-camera-card"
+      data-testid="ai-camera-card"
+      data-source-mode={sourceMode}
+      data-session-state={ai.sessionState}
+    >
       <div className="swiftlet-card-heading swiftlet-camera-heading">
         <div>
           <div className="swiftlet-live-title">
@@ -76,14 +87,56 @@ function LiveCameraCard({ camera, ai }) {
           </div>
           <p>{camera.name}</p>
         </div>
-        <span className={`ai-source-chip ai-source-chip--${source.className}`} data-testid="ai-source-mode">{source.label}</span>
+        <span className={`ai-source-chip ai-source-chip--${source.className}`} data-testid="ai-source-mode">
+          {source.label}
+        </span>
       </div>
 
+      {ai.activePredatorAlert && running && (
+        <div className="swiftlet-predator-alert-banner" role="alert" data-testid="ai-predator-alert-banner">
+          <div>
+            <strong>⚠ {ai.activePredatorAlert.title}</strong>
+            <span>
+              Độ tin cậy: {ai.activePredatorAlert.confidence}% · Frame #{ai.activePredatorAlert.frameId}
+              {sourceMode === 'SAMPLE_15S' || sourceMode === 'DEMO_VIDEO'
+                ? ' · (Chế độ Demo — chỉ cảnh báo trên giao diện, không gửi FCM thật)'
+                : ''}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={ai.dismissPredatorAlert}
+            aria-label="Đóng cảnh báo thiên địch"
+            data-testid="ai-predator-alert-dismiss"
+          >
+            Đã hiểu
+          </button>
+        </div>
+      )}
+
       <div className="ai-camera-actions">
-        <button type="button" onClick={ai.startDemo} disabled={ai.sessionState === 'UNAVAILABLE' || webcamOn} data-testid="ai-start-demo">
+        <button
+          type="button"
+          onClick={ai.startSample15s}
+          disabled={ai.sessionState === 'UNAVAILABLE' || webcamOn}
+          data-testid="ai-start-sample-15s"
+        >
+          Video mẫu 15s (INT05)
+        </button>
+        <button
+          type="button"
+          onClick={ai.startDemo}
+          disabled={ai.sessionState === 'UNAVAILABLE' || webcamOn}
+          data-testid="ai-start-demo"
+        >
           Video kiểm thử tổng hợp
         </button>
-        <button type="button" onClick={() => ai.startWebcam(videoRef.current)} disabled={ai.sessionState === 'UNAVAILABLE' || webcamOn} data-testid="ai-start-webcam">
+        <button
+          type="button"
+          onClick={() => ai.startWebcam(videoRef.current)}
+          disabled={ai.sessionState === 'UNAVAILABLE' || webcamOn}
+          data-testid="ai-start-webcam"
+        >
           Bật webcam máy này
         </button>
         <button
@@ -106,7 +159,20 @@ function LiveCameraCard({ camera, ai }) {
             if (f) ai.startUpload(f)
           }}
         />
-        <button type="button" onClick={ai.stopSession} disabled={!running && !webcamOn && ai.upload.state !== 'UPLOADING'} data-testid="ai-stop">
+        <button
+          type="button"
+          onClick={ai.toggleStrictFilter}
+          disabled={ai.sessionState === 'UNAVAILABLE'}
+          data-testid="ai-toggle-strict"
+        >
+          {ai.strictFilter ? 'Lọc nhiễu: Nghiêm ngặt' : 'Lọc nhiễu: Chuẩn V2'}
+        </button>
+        <button
+          type="button"
+          onClick={ai.stopSession}
+          disabled={!running && !webcamOn && ai.upload.state !== 'UPLOADING'}
+          data-testid="ai-stop"
+        >
           Dừng
         </button>
       </div>
@@ -142,11 +208,27 @@ function LiveCameraCard({ camera, ai }) {
             <small>Video được tải lên từ phiên khác — chỉ hiển thị sơ đồ vị trí phát hiện.</small>
           </div>
         )}
-        {sourceMode === 'DEMO_VIDEO' && (
-          <div className="ai-camera-schematic">
-            <DetectionOverlay detection={detection} width={status?.width} height={status?.height} className="ai-camera-schematic-canvas" />
-            <small>Sơ đồ vị trí phát hiện của AI trên video kiểm thử tổng hợp (hình ảnh không truyền về trình duyệt).</small>
-          </div>
+        {(sourceMode === 'SAMPLE_15S' || sourceMode === 'DEMO_VIDEO') && (
+          ai.framePreviewUrl ? (
+            <>
+              <img
+                src={ai.framePreviewUrl}
+                alt="Khung hình video AI trực tiếp"
+                className="ai-camera-video"
+                data-testid="ai-server-frame-preview"
+              />
+              <DetectionOverlay detection={detection} width={status?.width} height={status?.height} className="ai-camera-overlay" />
+            </>
+          ) : (
+            <div className="ai-camera-schematic">
+              <DetectionOverlay detection={detection} width={status?.width} height={status?.height} className="ai-camera-schematic-canvas" />
+              <small>
+                {sourceMode === 'SAMPLE_15S'
+                  ? 'Đang nạp khung hình từ video mẫu 15s (INT05)…'
+                  : 'Sơ đồ vị trí phát hiện của AI trên video kiểm thử tổng hợp.'}
+              </small>
+            </div>
+          )
         )}
         {(sourceMode === 'UNAVAILABLE' || sourceMode === 'OFFLINE') && !webcamOn && (
           <div className="ai-camera-empty" data-testid="ai-camera-unavailable">
@@ -154,7 +236,7 @@ function LiveCameraCard({ camera, ai }) {
             <span>
               {ai.sessionState === 'UNAVAILABLE'
                 ? 'Không kết nối được AI Service. Không có số liệu nào được hiển thị thay thế.'
-                : 'Camera chưa có phiên AI. Chọn "Video từ máy", "Bật webcam máy này" hoặc "Video kiểm thử tổng hợp".'}
+                : 'Camera chưa có phiên AI. Chọn "Video mẫu 15s (INT05)", "Video từ máy", "Bật webcam máy này" hoặc "Video kiểm thử tổng hợp".'}
             </span>
           </div>
         )}
@@ -197,11 +279,15 @@ function LiveCameraCard({ camera, ai }) {
             <span className="ai-muted">{running ? 'Không có đối tượng trong khung gần nhất' : '--'}</span>
           ) : (
             <ul>
-              {detections.slice(0, 6).map((d, i) => (
-                <li key={`${d.trackId ?? 'x'}-${i}`}>
-                  {CLASS_LABEL[d.class] || d.class} · {(d.confidence * 100).toFixed(0)}%{d.trackId != null ? ` · track #${d.trackId}` : ''}
-                </li>
-              ))}
+              {detections.slice(0, 6).map((d, i) => {
+                const rawTrack = d.trackId
+                const displayTrack = rawTrack != null ? (rawTrack >= 10000 ? rawTrack - 10000 : rawTrack) : null
+                return (
+                  <li key={`${d.trackId ?? 'x'}-${i}`}>
+                    {CLASS_LABEL[d.class] || d.class} · {(d.confidence * 100).toFixed(0)}%{displayTrack != null ? ` · track #${displayTrack}` : ''}
+                  </li>
+                )
+              })}
             </ul>
           )}
         </div>

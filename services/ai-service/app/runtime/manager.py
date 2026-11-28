@@ -59,6 +59,12 @@ class LockedDetector(BaseDetector):
         with self._lock:
             return self.inner.detect(image)
 
+    def set_strict_mode(self, strict: bool) -> None:
+        fn = getattr(self.inner, "set_strict_mode", None)
+        if fn:
+            with self._lock:
+                fn(strict)
+
     def warmup(self):
         fn = getattr(self.inner, "warmup", None)
         if fn:
@@ -267,7 +273,11 @@ class AIRuntimeManager:
             return self._shared_detector
 
         m_cfg = self.cfg.get("model", {})
-        model_path = resolve_path(m_cfg.get("path", "models/best.pt"), self.base_dir)
+        from app.config import settings
+        from app.runtime.detection_guard import EnhancedYoloDetector
+
+        configured_path = (settings.ai_model_path or "").strip() or m_cfg.get("path", "models/best.pt")
+        model_path = resolve_path(configured_path, self.base_dir)
         raw_detector = YoloDetector(
             model_path=model_path,
             imgsz=int(m_cfg.get("imgsz", 640)),
@@ -276,7 +286,7 @@ class AIRuntimeManager:
             min_conf=float(m_cfg.get("min_conf", 0.15)),
             iou=float(m_cfg.get("iou", 0.5)),
         )
-        self._shared_detector = LockedDetector(raw_detector)
+        self._shared_detector = LockedDetector(EnhancedYoloDetector(raw_detector))
         return self._shared_detector
 
     def _get_or_create_snapshot_store(self) -> SnapshotStore:
@@ -675,14 +685,16 @@ class AIRuntimeManager:
         zone_id: Optional[str] = None,
         idle_timeout_s: float = 20.0,
         uploaded_source: Optional[FrameSource] = None,
+        sample_15s_video_path: Optional[str] = None,
     ) -> CameraRuntimeStatus:
-        """Start an INT02 interactive session on the real pipeline.
+        """Start an INT02 / INT05 interactive session on the real pipeline.
 
+        SAMPLE_15S     -> built-in 15-second infrared demo video (15s.mp4) replayed in a loop.
         UPLOADED_VIDEO -> a validated user upload played once (UploadedVideoSource).
-
-        DEMO_VIDEO   -> server-side demo video replayed in a loop.
-        LOCAL_CAMERA -> frames pushed by the authorised client (browser webcam via Gateway).
+        DEMO_VIDEO     -> server-side demo video replayed in a loop.
+        LOCAL_CAMERA   -> frames pushed by the authorised client (browser webcam via Gateway).
         """
+        from app.config import settings
         from app.runtime.session_sources import LoopingVideoSource, PushFrameSource
 
         if not hasattr(self, "_push_sources"):
@@ -690,6 +702,10 @@ class AIRuntimeManager:
         self._replace_pipeline(camera_id)
         if mode == "DEMO_VIDEO":
             source: FrameSource = LoopingVideoSource(camera_id, demo_video_path)
+            source_type = "video"
+        elif mode == "SAMPLE_15S":
+            s15_path = sample_15s_video_path or settings.ai_sample_15s_video_path
+            source = LoopingVideoSource(camera_id, s15_path, fps=12.0)
             source_type = "video"
         elif mode == "LOCAL_CAMERA":
             source = PushFrameSource(camera_id, idle_timeout_s=idle_timeout_s)
@@ -712,6 +728,21 @@ class AIRuntimeManager:
         )
         self.register_camera(cam_cfg)
         return self.start_camera(camera_id)
+
+    def set_camera_strict(self, camera_id: str, strict: bool) -> bool:
+        """Toggle live strict anti-noise filter mode for a camera pipeline."""
+        pipeline = self._pipelines.get(camera_id)
+        if pipeline is None:
+            return False
+        det = pipeline.detector
+        if hasattr(det, "set_strict_mode"):
+            det.set_strict_mode(strict)
+            return True
+        inner = getattr(det, "inner", None)
+        if inner is not None and hasattr(inner, "set_strict_mode"):
+            inner.set_strict_mode(strict)
+            return True
+        return False
 
     def active_upload_sessions(self) -> int:
         """Number of running UPLOADED_VIDEO sessions (bounded concurrency)."""

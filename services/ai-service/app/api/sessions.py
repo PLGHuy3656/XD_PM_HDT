@@ -35,7 +35,7 @@ _rate_lock = threading.Lock()
 class CameraSessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    mode: Literal["DEMO_VIDEO", "LOCAL_CAMERA"]
+    mode: Literal["DEMO_VIDEO", "SAMPLE_15S", "LOCAL_CAMERA"]
     farmId: Optional[str] = Field(default=None, max_length=64)
     zoneId: Optional[str] = Field(default=None, max_length=64)
 
@@ -43,7 +43,7 @@ class CameraSessionRequest(BaseModel):
 @router.post(
     "/{cameraId}/sessions",
     response_model=CameraRuntimeStatus,
-    summary="Start a DEMO_VIDEO or LOCAL_CAMERA session on the real AI pipeline",
+    summary="Start a DEMO_VIDEO, SAMPLE_15S or LOCAL_CAMERA session on the real AI pipeline",
 )
 def start_camera_session(
     cameraId: str = Path(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.\-]+$"),
@@ -56,12 +56,18 @@ def start_camera_session(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "DEMO_VIDEO_UNAVAILABLE", "message": "Demo video is not provisioned on the AI Service"},
         )
+    if payload.mode == "SAMPLE_15S" and not FsPath(settings.ai_sample_15s_video_path).is_file():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "SAMPLE_15S_UNAVAILABLE", "message": "Built-in 15s demo video is not provisioned on the AI Service"},
+        )
     with _rate_lock:
         _last_frame_at.pop(cameraId, None)
     return runtime_manager.start_session(
         camera_id=cameraId,
         mode=payload.mode,
         demo_video_path=settings.ai_demo_video_path,
+        sample_15s_video_path=settings.ai_sample_15s_video_path,
         farm_id=payload.farmId,
         zone_id=payload.zoneId,
         idle_timeout_s=settings.ai_local_session_idle_timeout_s,

@@ -15,6 +15,8 @@ import uuid
 from collections import deque
 from typing import Callable, Deque, List, Optional
 
+import cv2
+
 log = logging.getLogger("swiftletcare.ai.camera_pipeline")
 
 from app.config import RuntimeCameraConfig
@@ -38,7 +40,7 @@ from swiftletcare_ai.postfilter import DetectionFilter
 from swiftletcare_ai.predator import PredatorMonitor
 from swiftletcare_ai.schemas import Detection as TV2Detection, FramePacket
 from swiftletcare_ai.snapshot import SnapshotStore, draw_detections
-from swiftletcare_ai.tracker import BaseTracker
+from swiftletcare_ai.tracker import BaseTracker, CentroidTracker
 from swiftletcare_ai.video_source import FrameSource, open_source
 
 
@@ -114,8 +116,38 @@ class CameraPipeline:
         # FPS rolling window (wall-clock or packet timestamp deltas)
         self._frame_times: Deque[float] = deque(maxlen=30)
 
+        # INT05-A/B: Secondary CentroidTracker for predators (rat/snake) so predator boxes carry stable trackIds,
+        # plus 5-frame predator absence counter so repeat predator appearances re-trigger alerts reliably.
+        self._predator_tracker = CentroidTracker(max_distance=0.22, max_missed=8)
+        self._predator_absent_frames: dict[str, int] = {"rat": 0, "snake": 0}
+
+        # INT05-B: Latest JPEG frame cache for authenticated frame preview (~12-15 FPS cap)
+        self._jpeg_lock = threading.Lock()
+        self._latest_jpeg: Optional[bytes] = None
+        self._last_jpeg_ts: float = 0.0
+        self._jpeg_min_interval: float = 1.0 / 15.0
+
         # Emit initial STARTING status
         self._emit_status()
+
+    def get_latest_jpeg(self) -> Optional[bytes]:
+        """Return the most recent JPEG-encoded frame bytes (thread-safe)."""
+        with self._jpeg_lock:
+            return self._latest_jpeg
+
+    def _update_latest_jpeg(self, frame) -> None:
+        now = time.monotonic()
+        if (now - self._last_jpeg_ts) < self._jpeg_min_interval:
+            return
+        try:
+            ok, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+            if ok:
+                jpeg_bytes = encoded.tobytes()
+                with self._jpeg_lock:
+                    self._latest_jpeg = jpeg_bytes
+                    self._last_jpeg_ts = now
+        except Exception:
+            pass
 
     @property
     def camera_id(self) -> str:
@@ -431,8 +463,30 @@ class CameraPipeline:
         with self._count_lock:
             crossings = self._counter.update(tracked_swiftlets, pkt.frame_id)
 
-        # 5. Evaluate PredatorMonitor
+        # 4b. Track predators (rat/snake) with secondary tracker (offset IDs >= 10000 so they never collide with swiftlets)
+        tracked_others: List[TV2Detection] = []
+        if others:
+            for d in self._predator_tracker.update(others, cleaned_img.shape):
+                tid = (10000 + d.track_id) if d.track_id is not None else None
+                tracked_others.append(TV2Detection(d.cls, d.confidence, list(d.bbox), tid))
+        else:
+            self._predator_tracker.update([], cleaned_img.shape)
+
+        # 5. Evaluate PredatorMonitor (reset cooldown if predator left frame for >= 5 frames)
+        present_predator_classes = {d.cls for d in others if d.cls in ("rat", "snake")}
+        for p_cls in ("rat", "snake"):
+            if p_cls in present_predator_classes:
+                self._predator_absent_frames[p_cls] = 0
+            else:
+                self._predator_absent_frames[p_cls] = self._predator_absent_frames.get(p_cls, 0) + 1
+                if self._predator_absent_frames[p_cls] >= 5:
+                    if hasattr(self.predator_monitor, "_last_fire"):
+                        self.predator_monitor._last_fire.pop(p_cls, None)
+
         fired_predators = self.predator_monitor.update(others, pkt.timestamp)
+
+        # 5b. Cache latest JPEG frame for authenticated frame preview
+        self._update_latest_jpeg(cleaned_img)
 
         # 6. Update runtime metrics & lifecycle state (STARTING/DEGRADED -> ONLINE or ONLINE -> DEGRADED)
         self._processed_frames += 1
@@ -464,7 +518,7 @@ class CameraPipeline:
 
         # 7. Produce & emit canonical DetectionResult
         canonical_detections = [
-            self.adapt_detection(d) for d in (tracked_swiftlets + others)
+            self.adapt_detection(d) for d in (tracked_swiftlets + (tracked_others if tracked_others else others))
         ]
         det_result = DetectionResult(
             cameraId=self.camera_id,
@@ -496,7 +550,7 @@ class CameraPipeline:
                 try:
                     annotated = draw_detections(
                         cleaned_img,
-                        tracked_swiftlets + others,
+                        tracked_swiftlets + (tracked_others if tracked_others else others),
                         line=(self._counter.a, self._counter.b),
                         counts=(self._counter.entry, self._counter.exit),
                     )
@@ -527,6 +581,7 @@ class CameraPipeline:
                     "confidence": pred_det.confidence,
                     "bbox": BoundingBox.from_xyxy(pred_det.bbox),
                     "snapshot": snapshot_ref,
+                    "sourceMode": getattr(self.camera_config, "source_mode", None),
                 }
             )
             self.sink.on_event(ai_event)

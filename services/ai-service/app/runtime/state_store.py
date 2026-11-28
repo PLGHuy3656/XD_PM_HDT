@@ -449,7 +449,8 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
 
         Returns True on success, False if durable persistence failed.
         """
-        if self._event_repository is not None:
+        is_demo = getattr(event, "sourceMode", None) in ("DEMO_VIDEO", "SAMPLE_15S")
+        if self._event_repository is not None and (not is_demo or settings.ai_demo_publish_external_alerts):
             try:
                 self._event_repository.save(event)
             except Exception as exc:
@@ -736,32 +737,40 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
         """Return recent AIEvent records ordered newest-first."""
         if limit <= 0:
             raise ValueError("limit must be > 0")
+        repo_items: List[AIEvent] = []
         if self._event_repository is not None:
             try:
                 if start_time is not None and end_time is not None:
-                    return self._event_repository.list_by_time_range(
+                    repo_items = self._event_repository.list_by_time_range(
                         start_time=start_time,
                         end_time=end_time,
                         camera_id=camera_id,
                         limit=limit,
                     )
-                return self._event_repository.list_recent(
-                    camera_id=camera_id,
-                    farm_id=farm_id,
-                    limit=limit,
-                )
+                else:
+                    repo_items = self._event_repository.list_recent(
+                        camera_id=camera_id,
+                        farm_id=farm_id,
+                        limit=limit,
+                    )
             except Exception as exc:
                 logger.warning(
                     "[AI EVENT QUERY WARNING] Failed to list AIEvent history: %s",
                     exc,
                 )
         with self._lock:
-            items = list(reversed(self._recent_events))
+            mem_items = list(reversed(self._recent_events))
             if camera_id is not None:
-                items = [e for e in items if e.cameraId == camera_id]
+                mem_items = [e for e in mem_items if e.cameraId == camera_id]
             if farm_id is not None:
-                items = [e for e in items if e.farmId == farm_id]
-            return items[:limit]
+                mem_items = [e for e in mem_items if e.farmId == farm_id]
+
+        if not repo_items:
+            return mem_items[:limit]
+        seen = {e.eventId for e in mem_items}
+        combined = [*mem_items, *(e for e in repo_items if e.eventId not in seen)]
+        combined.sort(key=lambda e: e.detectedAt, reverse=True)
+        return combined[:limit]
 
     def get_event(self, event_id: str) -> Optional[AIEvent]:
         if self._event_repository is not None:

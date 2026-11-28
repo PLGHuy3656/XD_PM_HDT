@@ -13,11 +13,17 @@
  * stopped session, never invented.
  */
 export const AI_SOURCE_META = {
+  SAMPLE_15S: {
+    label: 'DEMO 15S (INT05)',
+    short: 'Video mẫu 15s (Chim & Thiên địch)',
+    className: 'demo',
+    note: 'Video mẫu 15s tích hợp sẵn (hồng ngoại nhà yến) — chạy suy luận YOLO26n V2 + ByteTrack thời gian thực. Sự kiện/số đếm demo không gửi FCM thật và không ghi vào thống kê sản xuất.',
+  },
   DEMO_VIDEO: { label: 'SYNTHETIC TEST', short: 'Video kiểm thử tổng hợp', className: 'demo', note: 'Video kiểm thử hình học tổng hợp (synthetic) — chỉ để kiểm tra hệ thống, không phải video chim yến thật.' },
   UPLOADED_VIDEO: { label: 'UPLOADED VIDEO', short: 'Video từ máy', className: 'lan', note: 'Video người dùng tải lên, được AI xử lý một lượt bằng model best.pt; file tạm bị xóa khi phiên kết thúc.' },
   LOCAL_CAMERA: { label: 'LOCAL CAMERA', short: 'Webcam', className: 'local', note: 'Webcam của máy này — khung hình chỉ được gửi khi phiên đang bật, không lưu lại.' },
   LAN_CAMERA: { label: 'LAN CAMERA', short: 'Camera LAN', className: 'lan', note: 'Camera qua mạng LAN.' },
-  OFFLINE: { label: 'OFFLINE', short: 'Chưa có phiên', className: 'unavailable', note: 'Camera chưa có phiên AI. Tại trang Giám sát chim yến: tải "Video từ máy", bật webcam hoặc chạy video kiểm thử tổng hợp.' },
+  OFFLINE: { label: 'OFFLINE', short: 'Chưa có phiên', className: 'unavailable', note: 'Camera chưa có phiên AI. Tại trang Giám sát chim yến: chọn "Video mẫu 15s (INT05)", tải "Video từ máy", bật webcam hoặc chạy video kiểm thử tổng hợp.' },
   UNAVAILABLE: { label: 'UNAVAILABLE', short: 'Không khả dụng', className: 'unavailable', note: 'Không kết nối được AI Service. Không có số liệu nào được hiển thị thay thế.' },
 }
 

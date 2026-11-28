@@ -22,12 +22,36 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("service_port", "SERVICE_PORT", "IOT_SERVICE_PORT"),
     )
 
-    # MQTT Broker Configuration
-    mqtt_broker_host: str = "127.0.0.1"
-    mqtt_broker_port: int = 1883
-    mqtt_client_id: str = "swiftletcare-iot-service"
-    mqtt_username: str | None = None
-    mqtt_password: str | None = Field(default=None, repr=False)
+    # MQTT Broker Configuration (Local Mosquitto or Remote Authenticated/TLS Broker for INT05-D)
+    mqtt_broker_host: str = Field(
+        default="127.0.0.1",
+        validation_alias=AliasChoices("mqtt_broker_host", "MQTT_BROKER_HOST"),
+    )
+    mqtt_broker_port: int = Field(
+        default=1883,
+        validation_alias=AliasChoices("mqtt_broker_port", "MQTT_BROKER_PORT"),
+    )
+    mqtt_client_id: str = Field(
+        default="swiftletcare-iot-service",
+        validation_alias=AliasChoices("mqtt_client_id", "MQTT_CLIENT_ID"),
+    )
+    mqtt_username: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("mqtt_username", "MQTT_USERNAME"),
+    )
+    mqtt_password: str | None = Field(
+        default=None,
+        repr=False,
+        validation_alias=AliasChoices("mqtt_password", "MQTT_PASSWORD"),
+    )
+    mqtt_tls_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("mqtt_tls_enabled", "MQTT_TLS_ENABLED"),
+    )
+    mqtt_tls_ca_certs: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("mqtt_tls_ca_certs", "MQTT_TLS_CA_CERTS"),
+    )
     mqtt_keepalive: int = 60
     mqtt_qos: int = 1
     mqtt_auto_start: bool = True

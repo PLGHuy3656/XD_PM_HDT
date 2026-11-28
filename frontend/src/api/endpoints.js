@@ -50,10 +50,12 @@ export const ENDPOINTS = {
     CAMERA_COUNTS_LATEST: (cameraId) => `/api/v1/ai/cameras/${cameraId}/counts/latest`,
     CAMERA_COUNTS_HISTORY: (cameraId) => `/api/v1/ai/cameras/${cameraId}/counts`,
     CAMERA_DETECTIONS_LATEST: (cameraId) => `/api/v1/ai/cameras/${cameraId}/detections/latest`,
-    // INT02: interactive AI sessions through the Gateway (camera ownership enforced there)
+    // INT02 / INT05: interactive AI sessions through the Gateway (camera ownership enforced there)
     CAMERA_SESSION: (cameraId) => `/api/v1/ai/cameras/${cameraId}/session`,
     CAMERA_SESSION_STOP: (cameraId) => `/api/v1/ai/cameras/${cameraId}/session/stop`,
     CAMERA_FRAMES: (cameraId) => `/api/v1/ai/cameras/${cameraId}/frames`,
+    CAMERA_FRAME_JPEG: (cameraId) => `/api/v1/ai/cameras/${cameraId}/frame.jpg`,
+    CAMERA_FILTER: (cameraId) => `/api/v1/ai/cameras/${cameraId}/filter`,
     CAMERA_VIDEO: (cameraId) => `/api/v1/ai/cameras/${cameraId}/video`,
     FARM_EVENTS: (farmId) => `/api/v1/ai/farms/${farmId}/events`,
     EVENTS: '/api/v1/ai/events',

@@ -5,7 +5,7 @@ from dataclasses import replace
 import hmac
 from typing import List, Optional
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Response, status
 from pydantic import Field
 
 from app.config import is_internal_key_acceptable, settings
@@ -76,19 +76,34 @@ def list_cameras(
 )
 def get_analytics_counts_snapshot(
     limit: int = Query(200, ge=1, le=500, description="Max count updates per camera to export"),
+    includeDemo: bool = Query(False, description="Include DEMO_VIDEO / SAMPLE_15S counts if true"),
     x_internal_service_key: Optional[str] = Header(default=None, alias="X-Internal-Service-Key"),
     runtime_manager: AIRuntimeManager = Depends(get_runtime_manager),
     state_store: InMemoryAIRuntimeStateStore = Depends(get_state_store),
 ):
-    """Strictly exports canonical line-crossing CountUpdate deltas (never detection bounding-box counts)."""
+    """Strictly exports canonical line-crossing CountUpdate deltas (never detection bounding-box counts).
+
+    INT05-B Safety Gate: Demo video sessions (DEMO_VIDEO / SAMPLE_15S) are excluded from production
+    NiFi ETL analytics snapshots by default unless includeDemo=True or AI_ANALYTICS_INCLUDE_DEMO_COUNTS=true.
+    """
     _require_camera_control_auth(x_internal_service_key=x_internal_service_key)
 
     statuses_by_id = {s.cameraId: s for s in state_store.list_camera_statuses()}
     all_camera_ids = sorted(set(statuses_by_id.keys()) | set(runtime_manager.list_camera_ids()))
+    allow_demo = bool(includeDemo or settings.ai_analytics_include_demo_counts)
 
     items = []
     for cam_id in all_camera_ids:
         cam_status = statuses_by_id.get(cam_id)
+        pipeline = runtime_manager.get_pipeline(cam_id)
+        source_mode = (
+            getattr(pipeline.camera_config, "source_mode", None)
+            if pipeline is not None
+            else (cam_status.sourceMode if cam_status is not None else None)
+        )
+        if not allow_demo and source_mode in ("DEMO_VIDEO", "SAMPLE_15S"):
+            continue
+
         is_healthy = True
         if cam_status is not None and cam_status.status in ("OFFLINE", "ERROR", "DEGRADED"):
             is_healthy = False
@@ -404,3 +419,67 @@ def get_count_history(
             f"Camera '{cameraId}' is not registered in AI runtime.",
         )
     return state_store.get_count_history(cameraId, limit=limit)
+
+
+class CameraFilterRequest(CanonicalModel):
+    strict: bool = Field(default=False)
+
+
+@router.get(
+    "/{cameraId}/frame.jpg",
+    responses={404: {"model": ErrorResponse}},
+    summary="INT05-B: Get latest JPEG frame from an active camera pipeline (header-authenticated, no query JWT)",
+)
+def get_latest_camera_frame_jpeg(
+    cameraId: str = Path(..., description="Canonical camera identifier"),
+    runtime_manager: AIRuntimeManager = Depends(get_runtime_manager),
+    state_store: InMemoryAIRuntimeStateStore = Depends(get_state_store),
+) -> Response:
+    pipeline = runtime_manager.get_pipeline(cameraId)
+    if pipeline is None:
+        if not is_camera_registered(cameraId, runtime_manager, state_store):
+            raise_ai_error(
+                404,
+                CAMERA_NOT_FOUND,
+                f"Camera '{cameraId}' is not registered in AI runtime.",
+            )
+        raise_ai_error(
+            404,
+            DETECTION_NOT_AVAILABLE,
+            f"No active frame pipeline for camera '{cameraId}'.",
+        )
+    jpeg = pipeline.get_latest_jpeg()
+    if not jpeg:
+        raise_ai_error(
+            404,
+            DETECTION_NOT_AVAILABLE,
+            f"No JPEG frame available yet for camera '{cameraId}'.",
+        )
+    return Response(
+        content=jpeg,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
+
+
+@router.post(
+    "/{cameraId}/filter",
+    responses={403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
+    summary="INT05-A: Toggle live strict anti-noise filter mode for an active camera pipeline",
+)
+def set_camera_filter_mode(
+    cameraId: str = Path(..., description="Canonical camera identifier"),
+    payload: CameraFilterRequest = Body(...),
+    _: None = Depends(_require_camera_control_auth),
+    runtime_manager: AIRuntimeManager = Depends(get_runtime_manager),
+) -> dict:
+    pipeline = runtime_manager.get_pipeline(cameraId)
+    if pipeline is None:
+        raise_ai_error(
+            404,
+            CAMERA_NOT_FOUND,
+            f"Camera '{cameraId}' is not registered in AI runtime.",
+        )
+    runtime_manager.set_camera_strict(cameraId, payload.strict)
+    return {"cameraId": cameraId, "strict": bool(payload.strict)}
+

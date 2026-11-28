@@ -1,0 +1,28 @@
+# SwiftletCare INT05-D — Authenticated & TLS Mosquitto Configuration Template
+# For Remote ESP32 Scenarios 1 & 2 (LAN Wi-Fi) or Authenticated Tunnel.
+#
+# SECURITY INVARIANT:
+# - Never expose anonymous MQTT (`allow_anonymous true`) beyond the internal Docker network.
+# - Create password file using:
+#   mosquitto_passwd -c /mosquitto/config/passwd swiftlet_esp32
+#   mosquitto_passwd /mosquitto/config/passwd swiftlet_iot_service
+
+persistence true
+persistence_location /mosquitto/data/
+log_dest stdout
+
+# Global authentication enforcement
+allow_anonymous false
+password_file /mosquitto/config/passwd
+
+# 1. Internal/LAN authenticated TCP listener (Scenarios 1 & 2 on private LAN)
+listener 1883 0.0.0.0
+protocol mqtt
+
+# 2. Optional TLS listener (Port 8883 — Required when exposed across networks)
+# listener 8883 0.0.0.0
+# protocol mqtt
+# cafile /mosquitto/certs/ca.crt
+# certfile /mosquitto/certs/server.crt
+# keyfile /mosquitto/certs/server.key
+# tls_version tlsv1.2

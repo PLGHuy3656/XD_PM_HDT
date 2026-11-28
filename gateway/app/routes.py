@@ -1613,8 +1613,8 @@ async def _ai_internal_post(request: Request, path: str, json_body: Optional[Dic
 
 @router.post(
     "/api/v1/ai/cameras/{camera_id}/session",
-    tags=["AI Service - Camera Sessions (INT02)"],
-    summary="Start a DEMO_VIDEO or LOCAL_CAMERA AI session for an authorised camera",
+    tags=["AI Service - Camera Sessions (INT02/INT05)"],
+    summary="Start a DEMO_VIDEO, SAMPLE_15S or LOCAL_CAMERA AI session for an authorised camera",
 )
 async def proxy_ai_camera_session_start(
     request: Request,
@@ -1627,16 +1627,69 @@ async def proxy_ai_camera_session_start(
     except Exception:
         body = None
     mode = body.get("mode") if isinstance(body, dict) else None
-    if mode not in ("DEMO_VIDEO", "LOCAL_CAMERA") or (isinstance(body, dict) and set(body.keys()) - {"mode"}):
+    if mode not in ("DEMO_VIDEO", "SAMPLE_15S", "LOCAL_CAMERA") or (isinstance(body, dict) and set(body.keys()) - {"mode"}):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Body must be exactly {\"mode\": \"DEMO_VIDEO\" | \"LOCAL_CAMERA\"}",
+            detail="Body must be exactly {\"mode\": \"DEMO_VIDEO\" | \"SAMPLE_15S\" | \"LOCAL_CAMERA\"}",
         )
     ctx = await _resolve_camera_context(camera_id, request)
     return await _ai_internal_post(
         request,
         f"/api/v1/ai/cameras/{ctx['cameraId']}/sessions",
         {"mode": mode, "farmId": ctx["farmId"], "zoneId": ctx["zoneId"]},
+    )
+
+
+@router.get(
+    "/api/v1/ai/cameras/{camera_id}/frame.jpg",
+    tags=["AI Service - Camera Sessions (INT05)"],
+    summary="Get latest JPEG frame for an authorised camera (header-authenticated, no query JWT)",
+)
+async def proxy_ai_camera_frame_jpeg(
+    request: Request,
+    camera_id: str,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "FARM_OWNER", "TECHNICIAN")),
+) -> Response:
+    _check_path_security(request, f"cameras/{camera_id}/frame.jpg")
+    canonical_camera_id = await resolve_camera_access(
+        camera_id,
+        request,
+        locked_detail="Forbidden: AI camera frame access is restricted pending camera-to-farm resolver",
+    )
+    return await proxy_handler.forward(
+        request=request,
+        upstream_base_url=settings.ai_service_url,
+        upstream_path=f"/api/v1/ai/cameras/{canonical_camera_id}/frame.jpg",
+        timeout=settings.ai_timeout_seconds,
+        canonical_query="",
+    )
+
+
+@router.post(
+    "/api/v1/ai/cameras/{camera_id}/filter",
+    tags=["AI Service - Camera Sessions (INT05)"],
+    summary="Toggle live strict anti-noise filter mode for an authorised camera",
+)
+async def proxy_ai_camera_filter(
+    request: Request,
+    camera_id: str,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "FARM_OWNER", "TECHNICIAN")),
+) -> Response:
+    _check_path_security(request, f"cameras/{camera_id}/filter")
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict) or not isinstance(body.get("strict"), bool) or (set(body.keys()) - {"strict"}):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Body must be exactly {\"strict\": true | false}",
+        )
+    canonical_camera_id = await resolve_camera_access(camera_id, request)
+    return await _ai_internal_post(
+        request,
+        f"/api/v1/ai/cameras/{canonical_camera_id}/filter",
+        {"strict": body["strict"]},
     )
 
 
