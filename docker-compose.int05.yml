@@ -22,7 +22,11 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-swiftletcare_int05}
     volumes:
       - int05_pg_data:/var/lib/postgresql/data
-      - ./infrastructure/postgres/int04_databases.sh:/docker-entrypoint-initdb.d/10_int04_databases.sh:ro
+      - ./infrastructure/postgres/int05_databases.sh:/docker-entrypoint-initdb.d/10_int05_databases.sh:ro
+      - ./infrastructure/postgres/sql/mgmt_schema.sql:/docker-entrypoint-initdb.d/mgmt_schema.sql.in:ro
+      - ./services/management-service/database/migrations/003_add_farm_approval.sql:/docker-entrypoint-initdb.d/mgmt_migration_003.sql.in:ro
+      - ./services/management-service/database/migrations/004_add_event_outbox_and_inspection_requests.sql:/docker-entrypoint-initdb.d/mgmt_migration_004.sql.in:ro
+      - ./infrastructure/postgres/sql/mgmt_seed.sql:/docker-entrypoint-initdb.d/mgmt_seed.sql.in:ro
       - ./services/notification-service/database/schema.sql:/docker-entrypoint-initdb.d/notification_schema.sql.in:ro
       - ./services/analytics-service/database/migrations/001_initial_analytics_schema.sql:/docker-entrypoint-initdb.d/analytics_schema.sql.in:ro
     healthcheck:
@@ -179,7 +183,7 @@ services:
       ANALYTICS_SERVICE_DEPLOYED: "true"
       ANALYTICS_SERVICE_URL: http://analytics-service:8005
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/1
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:53000,http://127.0.0.1:53000}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:54000,http://127.0.0.1:54000}
     depends_on:
       management-service:
         condition: service_healthy
@@ -213,7 +217,7 @@ services:
     hostname: frontend
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${INT05_FRONTEND_PORT:-53000}:80"
+      - "127.0.0.1:${INT05_FRONTEND_PORT:-54000}:80"
     depends_on:
       gateway:
         condition: service_healthy
@@ -437,7 +441,7 @@ services:
     hostname: grafana
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${INT05_GRAFANA_PORT:-53001}:3000"
+      - "127.0.0.1:${INT05_GRAFANA_PORT:-54001}:3000"
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}

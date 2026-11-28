@@ -873,9 +873,10 @@
 .ai-camera-actions{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
 .ai-camera-actions button{padding:7px 14px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;font-weight:600}
 .ai-camera-actions button:disabled{opacity:.5;cursor:not-allowed}
-.ai-camera-stage{position:relative;width:100%;aspect-ratio:4/3;background:#0f172a;border-radius:10px;overflow:hidden}
+.ai-camera-stage{position:relative;width:100%;aspect-ratio:16/9;background:#0f172a;border-radius:10px;overflow:hidden}
 .ai-camera-stage video,.ai-camera-stage img,.ai-camera-overlay,.ai-camera-schematic-canvas{position:absolute;inset:0;width:100%;height:100%}
 .ai-camera-stage video,.ai-camera-stage img{object-fit:contain}
+.ai-camera-video.is-hidden{display:none !important}
 .ai-camera-overlay{pointer-events:none}
 .ai-camera-schematic{position:absolute;inset:0}
 .ai-camera-note{font-size:12px;color:#64748b;margin:6px 0}

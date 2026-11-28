@@ -107,10 +107,56 @@ Cấu trúc chi tiết bên trong từng module được quản lý theo phạm 
 
 ## Deployment Modes
 
-SwiftletCare hỗ trợ hai chế độ triển khai Docker Compose:
+SwiftletCare hỗ trợ các chế độ triển khai Docker Compose:
 
 - **Standalone Web** (`docker-compose.standalone.yml`, `.env.standalone.example`): Khởi chạy độc lập **Frontend + API Gateway + Management Service + PostgreSQL + Redis** để phát triển hoặc kiểm thử giao diện và nghiệp vụ quản lý nhà yến mà không cần các dịch vụ AI, IoT, Notification hay Analytics. Xem hướng dẫn chi tiết tại [README.standalone.md](README.standalone.md).
 - **Full Integrated** (`docker-compose.integrated.yml`, `.env.example`): Khởi chạy toàn bộ hệ thống SwiftletCare (bao gồm Management, IoT, AI, Notification, Analytics, API Gateway, Frontend, RabbitMQ, Mosquitto, PostgreSQL, Redis và Observability stack).
+- **INT05 Isolated Full Stack** (`docker-compose.int05.yml`, `.env.int05.example`): Khởi chạy độc lập toàn bộ 15 container của đợt tích hợp **INT05 — AI Detection V2 (`YOLO26n`), Camera 15s Demo (`SAMPLE_15S`), 2-Speaker Local Audio Demo (`LocalSpeakerController`) & Remote ESP32 MQTT Auth/TLS**, kế thừa đầy đủ Analytics Service, Apache NiFi (4 luồng ETL), Prometheus (8 targets + 4 alert rules) và Grafana (3 dashboards) từ INT04 trên dải cổng `5xxxx` độc lập.
+
+### Hướng dẫn khởi chạy nhanh Stack INT05 trên máy mới (Clean Clone)
+
+1. **Tạo file biến môi trường `.env.int05` từ file mẫu (tuyệt đối không commit `.env.int05` lên Git):**
+   ```powershell
+   Copy-Item .env.int05.example .env.int05
+   ```
+   Cập nhật các biến mật khẩu/khóa bí mật cục bộ trong `.env.int05`:
+   - `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `RABBITMQ_PASSWORD`, `NIFI_PASSWORD` (tối thiểu 12 ký tự), `GRAFANA_ADMIN_PASSWORD`
+   - `JWT_SECRET` (tối thiểu 32 ký tự)
+   - `INTERNAL_SERVICE_TOKEN` (tối thiểu 43 ký tự)
+
+2. **Build và khởi chạy toàn bộ 15 container (kèm `esp32-simulator`):**
+   ```powershell
+   docker compose -p swiftletcare-int05 -f docker-compose.int05.yml --env-file .env.int05 --profile simulator up -d --build
+   ```
+   *Lưu ý khả năng tái lập tự động:* Khi container `swiftletcare-int05-postgres` khởi tạo lần đầu trên volume mới, script `infrastructure/postgres/int05_databases.sh` sẽ tự động tạo đủ 3 cơ sở dữ liệu (`swiftletcare_int05`, `notification_db`, `analytics_db`), chạy đầy đủ schema + migrations (`001..004`) và nạp dữ liệu seed demo chuẩn (tài khoản, nhà yến, vùng nuôi, node cảm biến `SWC-INT01-NODE-01`, `SWC-DEMO-NODE-001/002` và camera `CAM-01`, `CAM-02`).
+
+3. **Khởi tạo tự động 4 luồng ETL trên Apache NiFi (`Flow 1..4`):**
+   Sau khi `swiftletcare-int05-nifi` đạt trạng thái `healthy` (~60 giây), chạy script nạp Process Group `SwiftletCare INT04 ETL`:
+   ```powershell
+   docker cp infrastructure/nifi/provision_int04_flows.py swiftletcare-int05-gateway:/tmp/provision_int04_flows.py
+   docker exec -e NIFI_API_URL=https://nifi:8443/nifi-api -e NIFI_USERNAME=swiftlet_nifi -e NIFI_PASSWORD=<NIFI_PASSWORD_TRONG_ENV> -e INTERNAL_SERVICE_TOKEN=<INTERNAL_TOKEN_TRONG_ENV> swiftletcare-int05-gateway python /tmp/provision_int04_flows.py
+   ```
+
+4. **Các cổng truy cập cục bộ (`127.0.0.1` — dải cổng `5xxxx` tránh dải cổng khóa của Windows Hyper-V):**
+   - **Web Frontend (React + Nginx):** `http://127.0.0.1:54000`
+   - **Grafana Monitoring (3 Dashboards):** `http://127.0.0.1:54001`
+   - **API Gateway (`/health`, `/docs`):** `http://127.0.0.1:58000`
+   - **Management Service:** `http://127.0.0.1:58001`
+   - **Apache NiFi UI (HTTPS):** `https://127.0.0.1:58443/nifi`
+   - **Prometheus UI (`8/8` targets `UP`):** `http://127.0.0.1:59090`
+   - **PostgreSQL 16 / Redis 7.2:** `127.0.0.1:55432` / `127.0.0.1:56379`
+
+5. **Tài khoản kiểm thử (Demo Seed Accounts):**
+   - Quản trị viên (`ADMIN`): `admin.demo@nestmate.dev`
+   - Chủ nhà yến A (`FARM_OWNER`): `owner.a.demo@nestmate.dev`
+   - Chủ nhà yến B (`FARM_OWNER`): `owner.b.demo@nestmate.dev`
+   - Kỹ thuật viên A (`TECHNICIAN`): `tech.a.demo@nestmate.dev`
+   *(Mật khẩu kiểm thử được cấp qua biến môi trường `SWC_TEST_PASSWORD` hoặc sổ tay cấu hình nội bộ của nhóm; không lưu mật khẩu dạng rõ trong mã nguồn/báo cáo).*
+
+6. **Trạng thái phần cứng & Mô phỏng trong INT05:**
+   - **AI Detection V2 & Camera 15s (`SAMPLE_15S`):** Chạy suy luận thật bằng `YOLO26n` V2 (`ai-pipeline/models/best.pt`, có bản sao lưu rollback V1 `best_v1_backup.pt`) trên video hồng ngoại nhà yến thực tế `ai-pipeline/data/samples/15s.mp4`. Sự kiện demo chỉ hiển thị banner cảnh báo trên UI và không gửi FCM thật (`AI_DEMO_PUBLISH_EXTERNAL_ALERTS=false`) cũng như không ghi vào thống kê sản xuất (`AI_ANALYTICS_INCLUDE_DEMO_COUNTS=false`).
+   - **Hệ thống Âm thanh 2 Loa (`LOCAL_DEMO`):** Mô phỏng phát âm thanh trực tiếp trên trình duyệt cho 2 kênh **Loa gọi đàn (Loa ngoài)** và **Loa ru trong nhà (Loa trong)** qua `LocalSpeakerController` (không sinh gói tin MQTT/ACK giả).
+   - **Kết nối ESP32 từ xa (`INT05-D`):** `iot-service` đã hỗ trợ đầy đủ `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_TLS_ENABLED`, `MQTT_TLS_CA_CERTS`. Việc kiểm thử với mạch ESP32 vật lý thật được giữ ở trạng thái **`PENDING HARDWARE VERIFICATION`** (chờ TV1 kết nối phần cứng).
 
 ## Documentation
 

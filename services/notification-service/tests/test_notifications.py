@@ -149,6 +149,10 @@ class NotificationDeliveryTests(unittest.TestCase):
                 "service-account.json",
             ),
             patch(
+                "app.delivery.os.path.isfile",
+                return_value=True,
+            ),
+            patch(
                 "app.delivery.repositories.get_fcm_tokens",
                 return_value=["registered-token"],
             ),
@@ -174,7 +178,7 @@ class NotificationDeliveryTests(unittest.TestCase):
         self.assertTrue(delivered)
         message = send.call_args.args[0]
         self.assertEqual(message.token, "registered-token")
-        self.assertEqual(message.notification.title, "Threat detected")
+        self.assertEqual(message.data["title"], "Threat detected")
 
 
 class NotificationConsumerTests(unittest.IsolatedAsyncioTestCase):
