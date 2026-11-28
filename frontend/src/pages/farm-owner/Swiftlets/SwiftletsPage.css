@@ -864,90 +864,40 @@
   }
 }
 
-/* ========================================
-   LIVE MJPEG STREAM & AI CONTROLS
-   ======================================== */
-
-.swiftlet-camera-stage {
-  position: relative;
-  width: 100%;
-  height: 100%;
-}
-
-.swiftlet-camera-stream {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: fill;
-}
-
+/* INT02 — AI camera card */
+.ai-source-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;letter-spacing:.03em;background:#eef2f7;color:#334155;border:1px solid #cbd5e1}
+.ai-source-chip--demo{background:#fff7e6;color:#9a5b00;border-color:#f5c56b}
+.ai-source-chip--local{background:#e8f5ee;color:#126b3b;border-color:#8ad1a9}
+.ai-source-chip--lan{background:#e8f0fe;color:#1d4ed8;border-color:#93b4f5}
+.ai-source-chip--unavailable{background:#fdecec;color:#b42318;border-color:#f3a6a0}
+.ai-camera-actions{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.ai-camera-actions button{padding:7px 14px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;font-weight:600}
+.ai-camera-actions button:disabled{opacity:.5;cursor:not-allowed}
+.ai-camera-stage{position:relative;width:100%;aspect-ratio:16/9;background:#0f172a;border-radius:10px;overflow:hidden}
+.ai-camera-stage video,.ai-camera-stage img,.ai-camera-overlay,.ai-camera-schematic-canvas{position:absolute;inset:0;width:100%;height:100%}
+.ai-camera-stage video,.ai-camera-stage img{object-fit:contain}
+.ai-camera-video.is-hidden{display:none !important}
+.ai-camera-overlay{pointer-events:none;overflow:hidden}
+.ai-camera-schematic-canvas{pointer-events:none;overflow:hidden}
 .swiftlet-detection-box.predator {
   border-color: #ef4444;
 }
-
 .swiftlet-detection-box.predator span {
   background: #dc2626;
 }
-
 .swiftlet-detection-box.label-inside-top span {
   top: 2px;
   left: 2px;
 }
-
 .swiftlet-detection-box.label-align-right span {
   left: auto;
   right: -2px;
 }
-
 .swiftlet-detection-box.label-inside-top.label-align-right span {
   top: 2px;
   right: 2px;
   left: auto;
 }
-
-.swiftlet-ai-control-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.swiftlet-source-input {
-  height: 32px;
-  min-width: 190px;
-  padding: 0 10px;
-  border: 1px solid var(--border-warm);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  color: var(--color-navy-900);
-  font-size: 12px;
-}
-
-.swiftlet-ai-action-btn {
-  height: 32px;
-  padding: 0 12px;
-  border: none;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  color: #ffffff;
-  transition: opacity 0.15s ease;
-}
-
-.swiftlet-ai-action-btn.start {
-  background: var(--color-success-strong, #16a34a);
-}
-
-.swiftlet-ai-action-btn.stop {
-  background: #dc2626;
-}
-
-.swiftlet-ai-action-btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
 .swiftlet-track-overlay {
   position: absolute;
   inset: 0;
@@ -956,106 +906,64 @@
   z-index: 2;
   pointer-events: none;
 }
+.ai-camera-schematic{position:absolute;inset:0}
+.ai-camera-note{font-size:12px;color:#64748b;margin:6px 0}
+.ai-camera-empty,.ai-camera-error{padding:14px;border-radius:8px;margin:8px 0;font-size:14px}
+.ai-camera-empty{background:#f8fafc;color:#475569;border:1px dashed #cbd5e1}
+.ai-camera-error{background:#fdecec;color:#b42318;border:1px solid #f3a6a0}
+.ai-camera-runtime,.ai-camera-results{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px 14px;font-size:13px;margin-top:10px}
+.ai-muted{color:#94a3b8}
+.ai-camera-video.is-hidden{display:none}
+/* INT02: keep the farm/zone/camera dropdown panels above the stats cards */
+.swiftlets-selectors{position:relative;z-index:20}
+.ai-events-empty{margin:12px 0 4px;padding:14px;border-radius:10px;background:#f8fafc;border:1px dashed #cbd5e1;color:#475569;font-size:14px}
 
-.swiftlet-count-line-overlay {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  z-index: 4;
-  pointer-events: none;
-}
-
-.swiftlet-count-dir-badge {
-  position: absolute;
-  z-index: 5;
-  transform: translate(-50%, -50%);
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: rgba(22, 163, 74, 0.9);
-  color: #ffffff;
-  font-size: 9px;
-  font-weight: 700;
-  pointer-events: none;
-}
-
-.swiftlet-line-handle {
-  position: absolute;
-  z-index: 5;
-  width: 22px;
-  height: 22px;
-  transform: translate(-50%, -50%);
-  border: 2px solid #ffffff;
-  border-radius: 50%;
-  background: #0891b2;
-  color: #ffffff;
-  font-size: 10px;
-  font-weight: 700;
-  cursor: grab;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
-}
-
-.swiftlet-line-handle.dragging {
-  cursor: grabbing;
-  background: #06b6d4;
-  transform: translate(-50%, -50%) scale(1.15);
-}
-
-.swiftlet-predator-banner {
-  position: absolute;
-  top: 48px;
-  left: 14px;
-  right: 14px;
-  z-index: 6;
+/* INT05 — Predator Alert Banner & 2-Speaker Local Audio Demo Panel */
+.swiftlet-predator-alert-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  margin: 10px 0;
   padding: 10px 14px;
-  border-radius: var(--radius-md);
-  background: rgba(220, 38, 38, 0.94);
+  border-radius: 8px;
+  background: #dc2626;
   color: #ffffff;
   font-size: 13px;
-  box-shadow: 0 4px 14px rgba(220, 38, 38, 0.35);
+  box-shadow: 0 4px 12px rgba(220, 38, 38, 0.28);
 }
 
-.swiftlet-predator-banner button {
-  padding: 4px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.6);
-  border-radius: var(--radius-sm);
+.swiftlet-predator-alert-banner strong {
+  display: block;
+  font-size: 13px;
+}
+
+.swiftlet-predator-alert-banner span {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  opacity: 0.95;
+}
+
+.swiftlet-predator-alert-banner button {
+  padding: 5px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  border-radius: 6px;
   background: transparent;
   color: #ffffff;
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
-}
-
-.swiftlet-source-preset {
-  height: 32px;
-  padding: 0 8px;
-  border: 1px solid var(--border-warm);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  color: var(--color-navy-900);
-  font-size: 12px;
-}
-
-.swiftlet-file-input {
-  max-width: 210px;
-  font-size: 12px;
-  color: var(--color-navy-900);
+  white-space: nowrap;
 }
 
 .swiftlet-sound-btn {
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border-warm);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  color: var(--color-navy-900);
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--border-warm, #cbd5e1);
+  border-radius: 8px;
+  background: var(--color-surface, #ffffff);
+  color: var(--color-navy-900, #1e293b);
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
@@ -1074,72 +982,57 @@
 
 .swiftlet-audio-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
   margin-top: 12px;
 }
 
-.swiftlet-audio-block {
-  padding: 14px 16px;
-  border: 1px solid var(--border-warm);
-  border-radius: var(--radius-lg);
-  background: #fcfbf8;
-}
-
-.swiftlet-audio-subheading {
-  margin: 0 0 12px;
-  color: var(--color-navy-950);
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.swiftlet-speaker-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+.swiftlet-audio-grid-two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .swiftlet-speaker-card {
-  padding: 12px 14px;
-  border: 1px solid var(--border-warm);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  padding: 14px 16px;
+  border: 1px solid var(--border-warm, #e2e8f0);
+  border-radius: 10px;
+  background: var(--color-surface, #ffffff);
   transition: border-color 0.15s ease;
 }
 
 .swiftlet-speaker-card.active {
-  border-color: #bbf7d0;
+  border-color: #86efac;
   background: #f8fcf9;
 }
 
 .swiftlet-speaker-top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
 }
 
 .swiftlet-speaker-top strong {
   display: block;
-  color: var(--color-navy-950);
-  font-size: 13px;
+  color: var(--color-navy-950, #0f172a);
+  font-size: 14px;
 }
 
 .swiftlet-speaker-top small {
   display: block;
-  margin-top: 2px;
-  color: var(--color-text-muted);
-  font-size: 11px;
+  margin-top: 3px;
+  color: var(--color-text-muted, #64748b);
+  font-size: 12px;
 }
 
 .swiftlet-speaker-toggle {
-  height: 30px;
-  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
   border: 1px solid transparent;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   font-size: 11px;
   font-weight: 700;
-  cursor: pointer;
   white-space: nowrap;
 }
 
@@ -1156,164 +1049,43 @@
 }
 
 .swiftlet-speaker-schedule {
-  display: flex;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
   margin-top: 10px;
   padding-top: 10px;
-  border-top: 1px dashed var(--border-warm);
+  border-top: 1px dashed var(--border-warm, #e2e8f0);
 }
 
 .swiftlet-speaker-schedule label {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 6px;
-  color: var(--color-text-muted);
-  font-size: 11px;
+  color: var(--color-text-muted, #64748b);
+  font-size: 12px;
   font-weight: 700;
 }
 
-.swiftlet-speaker-schedule input[type='time'] {
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--border-warm);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  color: var(--color-navy-900);
-  font-size: 12px;
+.swiftlet-speaker-schedule input[type='range'] {
+  width: 100%;
+  accent-color: #16a34a;
+  cursor: pointer;
 }
 
 .swiftlet-speaker-meta {
   margin-top: 8px;
-  color: var(--color-text-muted);
-  font-size: 11px;
-}
-
-.swiftlet-audio-controls {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.swiftlet-mic-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.swiftlet-audio-player-wrap {
-  margin-top: 12px;
-}
-
-.swiftlet-audio-player {
-  width: 100%;
-  height: 36px;
-}
-
-.swiftlet-audio-alert {
-  margin-top: 12px;
-  padding: 10px 14px;
-  border-radius: var(--radius-md);
-  border: 1px solid transparent;
+  color: var(--color-text-muted, #64748b);
   font-size: 12px;
-}
-
-.swiftlet-audio-alert strong {
-  display: block;
-  margin-bottom: 3px;
-  font-size: 13px;
-}
-
-.swiftlet-audio-alert p {
-  margin: 0;
-  line-height: 1.5;
-}
-
-.swiftlet-audio-alert.critical {
-  border-color: #fecaca;
-  background: #fef2f2;
-  color: #991b1b;
-}
-
-.swiftlet-audio-alert.warning {
-  border-color: #fde68a;
-  background: #fffbeb;
-  color: #92400e;
-}
-
-.swiftlet-audio-alert.normal {
-  border-color: #bbf7d0;
-  background: #f0fdf4;
-  color: #166534;
-}
-
-.swiftlet-audio-result {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 12px;
-  padding: 12px 14px;
-  border: 1px solid var(--border-warm);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  font-size: 12px;
-}
-
-.swiftlet-audio-result span {
-  display: block;
-  color: var(--color-text-muted);
-  font-size: 11px;
-}
-
-.swiftlet-audio-result strong {
-  color: var(--color-navy-950);
-  font-size: 14px;
-}
-
-.swiftlet-band-metric {
-  grid-column: 1 / -1;
-}
-
-.swiftlet-band-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 6px;
-}
-
-.swiftlet-band-bar {
-  width: 100%;
-  height: 8px;
-  border-radius: var(--radius-pill);
-  background: #e2e8f0;
-  overflow: hidden;
-}
-
-.swiftlet-band-fill {
-  height: 100%;
-  border-radius: var(--radius-pill);
-  background: linear-gradient(90deg, #eab308, #16a34a);
-  transition: width 0.25s ease;
-}
-
-.swiftlet-audio-error {
-  margin: 10px 0 0;
-  color: #dc2626;
-  font-size: 13px;
-}
-
-.swiftlet-audio-grid-two {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .swiftlet-audio-mode-badge {
   display: inline-flex;
   align-items: center;
-  padding: 5px 10px;
+  padding: 4px 10px;
   border: 1px solid #dce8df;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   background: #f8fcf9;
-  color: var(--color-success-strong);
+  color: var(--color-success-strong, #166534);
   font-size: 11px;
   font-weight: 700;
   white-space: nowrap;

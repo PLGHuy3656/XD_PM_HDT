@@ -1,65 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import EnvironmentSelect from '../../../ui/Select'
-import { USE_MOCK } from '../../../../api/config.js'
-import { camerasApi } from '../../../../api/modules/camerasApi.js'
+import { useEffect, useRef, useState } from 'react'
+import { formatRelativeTime } from '../../../../features/telemetry/provenance.js'
+import { AI_CLASS_LABEL, resolveAiCameraView } from '../../../../features/cameras/aiCameraState.js'
 
-const SOURCE_PRESETS = [
-  { label: 'Webcam', value: 'browser-webcam' },
-  { label: 'Ảnh / Video từ máy', value: 'local-file' },
-  { label: 'Camera thực (RTSP)', value: 'rtsp://mediamtx:8554/cam01' },
-  { label: 'Video mẫu Đếm chim (fcount1)', value: 'ai-pipeline/data/samples/fcount1.mp4' },
-  { label: 'Video mẫu 15s', value: 'ai-pipeline/data/samples/15s.mp4' },
-  { label: 'Video mẫu 10s', value: 'ai-pipeline/data/samples/10s.mp4' },
-  { label: 'Video mẫu 38s', value: 'ai-pipeline/data/samples/38s.mp4' },
-  { label: 'Ảnh mẫu thiên địch', value: 'ai-pipeline/data/samples/predators' },
-]
+/**
+ * INT02 / INT05: AI camera panel driven by the real AI Service (through the Gateway).
+ *
+ * Source modes are always explicit:
+ * - SAMPLE_15S   (built-in 15-second real infrared swiftlet & predator demo video — INT05)
+ * - DEMO_VIDEO   (synthetic fixture replayed on the AI Service)
+ * - UPLOADED_VIDEO (user-uploaded MP4 processed once)
+ * - LOCAL_CAMERA (this computer's webcam, frames sent while the session is on)
+ * - UNAVAILABLE / OFFLINE.
+ */
+const CLASS_LABEL = AI_CLASS_LABEL
 
-const DEFAULT_LINES_BY_SOURCE = {
-  'ai-pipeline/data/samples/fcount1.mp4': {
-    line: [
-      [0.52, 0.08],
-      [0.52, 0.92],
-    ],
-    insideSide: 'negative',
-  },
-  'ai-pipeline/data/samples/15s.mp4': {
-    line: [
-      [0.45, 0.15],
-      [0.45, 0.5],
-    ],
-    insideSide: 'positive',
-  },
-}
-
-function getDefaultLineConfig(src) {
-  return (
-    DEFAULT_LINES_BY_SOURCE[src] || {
-      line: [
-        [0.1, 0.35],
-        [0.9, 0.35],
-      ],
-      insideSide: 'positive',
-    }
-  )
-}
-
-function loadSavedLineConfig(src) {
-  try {
-    const raw = localStorage.getItem(`swiftlet_line_${src}`)
-    if (raw) {
-      const parsed = JSON.parse(raw)
-      if (
-        Array.isArray(parsed?.line) &&
-        parsed.line.length === 2 &&
-        (parsed.insideSide === 'positive' || parsed.insideSide === 'negative')
-      ) {
-        return parsed
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return getDefaultLineConfig(src)
+function normalizeDisplayTrackId(rawTrack) {
+  if (rawTrack == null) return null
+  if (rawTrack >= 10000) return rawTrack - 10000
+  if (rawTrack >= 5000) return rawTrack - 5000
+  return rawTrack
 }
 
 function playPredatorSiren() {
@@ -84,753 +43,442 @@ function playPredatorSiren() {
   }
 }
 
-function DetectionBox({
-  className = '',
-  label,
-  confidence,
-  labelInsideTop = false,
-  labelAlignRight = false,
-  style,
-}) {
-  const boxClasses = [
-    'swiftlet-detection-box',
-    className,
-    labelInsideTop ? 'label-inside-top' : '',
-    labelAlignRight ? 'label-align-right' : '',
-  ]
-    .filter(Boolean)
-    .join(' ')
+function mapDetectionToHtmlBox(det, frameW, frameH, idx) {
+  const b = det?.bbox || {}
+  const x1 = Number(b.x1 ?? b.xMin ?? b.left ?? 0)
+  const y1 = Number(b.y1 ?? b.yMin ?? b.top ?? 0)
+  const x2 = Number(b.x2 ?? b.xMax ?? (b.left != null && b.width != null ? b.left + b.width : x1))
+  const y2 = Number(b.y2 ?? b.yMax ?? (b.top != null && b.height != null ? b.top + b.height : y1))
+  const w = Number(frameW) || 1
+  const h = Number(frameH) || 1
+  const cls = String(det?.class || 'swiftlet').toLowerCase()
+  const rawConf = Number(det?.confidence ?? 0)
+  const confidence = rawConf <= 1 ? Math.round(rawConf * 100) : Math.round(rawConf)
+  const trackId = det?.trackId ?? null
+  const displayTrack = normalizeDisplayTrackId(trackId)
+  const leftPct = Math.max(0, Math.min(100, (x1 / w) * 100))
+  const topPct = Math.max(0, Math.min(100, (y1 / h) * 100))
+  const widthPct = Math.max(0, Math.min(100 - leftPct, ((x2 - x1) / w) * 100))
+  const heightPct = Math.max(0, Math.min(100 - topPct, ((y2 - y1) / h) * 100))
+  const baseLabel = CLASS_LABEL[cls] || (cls === 'swiftlet' ? 'Chim yến' : cls.toUpperCase())
+
+  return {
+    id: trackId != null ? `track-${trackId}-${idx}` : `det-${idx}`,
+    trackId,
+    label: displayTrack != null ? `${baseLabel} #${displayTrack}` : baseLabel,
+    confidence,
+    className: cls === 'swiftlet' ? 'swiftlet' : 'predator',
+    labelInsideTop: topPct < 9,
+    labelAlignRight: leftPct > 74,
+    cx: leftPct + widthPct / 2,
+    cy: topPct + heightPct / 2,
+    style: {
+      left: `${leftPct}%`,
+      top: `${topPct}%`,
+      width: `${widthPct}%`,
+      height: `${heightPct}%`,
+    },
+  }
+}
+
+function DetectionOverlay({ detection, width, height, className }) {
+  const trailsMapRef = useRef(new Map())
+  const lastNonEmptyRef = useRef({ boxes: [], ts: 0 })
+  const lastFrameIdRef = useRef(0)
+  const [overlayState, setOverlayState] = useState({ boxes: [], trails: [] })
+
+  useEffect(() => {
+    if (!detection) {
+      trailsMapRef.current.clear()
+      lastNonEmptyRef.current = { boxes: [], ts: 0 }
+      lastFrameIdRef.current = 0
+      setOverlayState({ boxes: [], trails: [] })
+      return
+    }
+
+    const fid = Number(detection.frameId ?? 0)
+    if (fid > 2 && fid < lastFrameIdRef.current && lastFrameIdRef.current - fid <= 5) {
+      return
+    }
+    if (fid > 0 && fid < lastFrameIdRef.current) {
+      trailsMapRef.current.clear()
+    }
+    lastFrameIdRef.current = fid
+
+    const w = detection?.frame?.width || width || 640
+    const h = detection?.frame?.height || height || 480
+    const rawBoxes = (detection?.detections || []).map((d, i) =>
+      mapDetectionToHtmlBox(d, w, h, i),
+    )
+
+    const now = Date.now()
+    let boxes = rawBoxes
+    if (rawBoxes.length > 0) {
+      lastNonEmptyRef.current = { boxes: rawBoxes, ts: now }
+    } else if (
+      lastNonEmptyRef.current.boxes.length > 0 &&
+      now - lastNonEmptyRef.current.ts < 250
+    ) {
+      // Short 250ms visual persistence so fast-moving/blurred swiftlets never blink out on a 1-frame miss
+      boxes = lastNonEmptyRef.current.boxes
+    }
+
+    const trailsMap = trailsMapRef.current
+    const seenIds = new Set()
+    const alpha = 0.65
+    for (const box of rawBoxes) {
+      if (box.trackId == null) continue
+      seenIds.add(box.trackId)
+      const prevEntry = trailsMap.get(box.trackId)
+      const smoothX = prevEntry ? alpha * box.cx + (1 - alpha) * prevEntry.smoothX : box.cx
+      const smoothY = prevEntry ? alpha * box.cy + (1 - alpha) * prevEntry.smoothY : box.cy
+      const updatedPts = [
+        ...(prevEntry ? prevEntry.points : []),
+        { x: smoothX, y: smoothY },
+      ].slice(-14)
+      trailsMap.set(box.trackId, {
+        className: box.className,
+        points: updatedPts,
+        smoothX,
+        smoothY,
+        missed: 0,
+      })
+    }
+
+    const nextTrails = []
+    for (const [key, entry] of trailsMap.entries()) {
+      if (!seenIds.has(key)) {
+        entry.missed += 1
+        if (entry.missed > 4) {
+          trailsMap.delete(key)
+          continue
+        }
+      }
+      if (entry.points.length >= 2) {
+        nextTrails.push({
+          id: key,
+          className: entry.className,
+          points: entry.points.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' '),
+        })
+      }
+    }
+
+    setOverlayState({ boxes, trails: nextTrails })
+  }, [detection, width, height])
 
   return (
-    <div className={boxClasses} style={style}>
-      <span>
-        {label} · {confidence}%
-      </span>
+    <div className={className} aria-label="Khung nhận diện AI">
+      {overlayState.trails.length > 0 && (
+        <svg
+          className="swiftlet-track-overlay"
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          {overlayState.trails.map((trail) => (
+            <polyline
+              key={`trail-${trail.id}`}
+              fill="none"
+              stroke={trail.className === 'predator' ? '#ef4444' : '#f59e0b'}
+              strokeWidth="0.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={trail.points}
+            />
+          ))}
+        </svg>
+      )}
+      {overlayState.boxes.map((box) => {
+        const boxClasses = [
+          'swiftlet-detection-box',
+          box.className,
+          box.labelInsideTop ? 'label-inside-top' : '',
+          box.labelAlignRight ? 'label-align-right' : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+
+        return (
+          <div key={box.id} className={boxClasses} style={box.style}>
+            <span>
+              {box.label} · {box.confidence}%
+            </span>
+          </div>
+        )
+      })}
     </div>
   )
 }
 
-function CameraIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M7 7.5 8.5 5h7L17 7.5" />
-      <rect x="4" y="7.5" width="16" height="11" rx="2" />
-      <circle cx="12" cy="13" r="3.2" />
-    </svg>
-  )
-}
-
-function ArrowIcon({ direction }) {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      {direction === 'left' ? (
-        <path d="m15 18-6-6 6-6" />
-      ) : (
-        <path d="m9 6 6 6-6 6" />
-      )}
-    </svg>
-  )
-}
-
-function LiveCameraCard({
-  cameras = [],
-  camera = null,
-  selectedCameraId,
-  onCameraChange = () => {},
-  onStartCamera,
-  onStopCamera,
-  onDirectDetection,
-  activePredatorAlert = null,
-  onDismissPredatorAlert,
-  streamVersion = 1,
-}) {
-  const [showBoxes, setShowBoxes] = useState(true)
-  const [showLine, setShowLine] = useState(false)
-  const [soundEnabled, setSoundEnabled] = useState(true)
-  const [strictFilter, setStrictFilter] = useState(false)
-  const [streamError, setStreamError] = useState(false)
-  const [sourceInput, setSourceInput] = useState('browser-webcam')
-  const [lineConfig, setLineConfig] = useState(() => loadSavedLineConfig('browser-webcam'))
-  const [draggingHandle, setDraggingHandle] = useState(null) // null | 0 | 1
-  const [actionLoading, setActionLoading] = useState(false)
-  const [webcamActive, setWebcamActive] = useState(false)
-  const [localFile, setLocalFile] = useState(null)
-  const [localMediaUrl, setLocalMediaUrl] = useState(null)
-  const [localMediaType, setLocalMediaType] = useState(null) // 'image' | 'video'
-  const [localActive, setLocalActive] = useState(false)
-  const [webcamError, setWebcamError] = useState(null)
-
-  const stageRef = useRef(null)
+function LiveCameraCard({ camera, ai }) {
   const videoRef = useRef(null)
-  const canvasRef = useRef(null)
-  const mediaStreamRef = useRef(null)
-  const captureTimerRef = useRef(null)
-  const inFlightRef = useRef(false)
-  const strictFilterRef = useRef(false)
+  const fileRef = useRef(null)
+  const lastSirenKeyRef = useRef(null)
+  const cameraId = camera?.id && camera.id !== 'CAM-NONE' ? camera.id : null
+
+  const activeAlert = ai?.activePredatorAlert || null
+  const isRunningForSiren = Boolean(cameraId && ai && resolveAiCameraView(ai, cameraId).running)
 
   useEffect(() => {
-    strictFilterRef.current = strictFilter
-  }, [strictFilter])
-
-  useEffect(() => {
-    setLineConfig(loadSavedLineConfig(sourceInput))
-  }, [sourceInput])
-
-  useEffect(() => {
-    if (draggingHandle === null) return undefined
-    const handleMove = (e) => {
-      const stage = stageRef.current
-      if (!stage) return
-      const rect = stage.getBoundingClientRect()
-      if (!rect.width || !rect.height) return
-      const nx = Math.max(0.02, Math.min(0.98, (e.clientX - rect.left) / rect.width))
-      const ny = Math.max(0.02, Math.min(0.98, (e.clientY - rect.top) / rect.height))
-      setLineConfig((prev) => {
-        const nextLine = prev.line.map((pt, idx) =>
-          idx === draggingHandle ? [Number(nx.toFixed(3)), Number(ny.toFixed(3))] : pt,
-        )
-        const next = { ...prev, line: nextLine }
-        try {
-          localStorage.setItem(`swiftlet_line_${sourceInput}`, JSON.stringify(next))
-        } catch {
-          // ignore
-        }
-        return next
-      })
+    if (!isRunningForSiren || !activeAlert) {
+      if (!activeAlert) lastSirenKeyRef.current = null
+      return
     }
-    const handleUp = () => setDraggingHandle(null)
-    window.addEventListener('pointermove', handleMove)
-    window.addEventListener('pointerup', handleUp)
-    return () => {
-      window.removeEventListener('pointermove', handleMove)
-      window.removeEventListener('pointerup', handleUp)
-    }
-  }, [draggingHandle, sourceInput])
-
-  const cameraList = cameras && cameras.length > 0 ? cameras : camera ? [camera] : []
-
-  const selectedCamera =
-    cameraList.find((item) => item.id === selectedCameraId) ??
-    cameraList[0] ??
-    null
-
-  const isOnline = webcamActive || localActive || selectedCamera?.status === 'ONLINE'
-
-  const stopBrowserWebcam = useCallback(() => {
-    if (captureTimerRef.current) {
-      clearInterval(captureTimerRef.current)
-      captureTimerRef.current = null
-    }
-    inFlightRef.current = false
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((track) => track.stop())
-      mediaStreamRef.current = null
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null
-    }
-    setWebcamActive(false)
-    setLocalActive(false)
-  }, [])
-
-  useEffect(() => {
-    return () => {
-      if (localMediaUrl) URL.revokeObjectURL(localMediaUrl)
-    }
-  }, [localMediaUrl])
-
-  function handleLocalFileChange(event) {
-    const file = event.target.files?.[0]
-    if (!file) return
-    if (localMediaUrl) URL.revokeObjectURL(localMediaUrl)
-    setLocalFile(file)
-    setLocalMediaUrl(URL.createObjectURL(file))
-    setLocalMediaType(file.type.startsWith('video/') ? 'video' : 'image')
-    setWebcamError(null)
-  }
-
-  useEffect(() => {
-    setStreamError(false)
-    setWebcamError(null)
-  }, [selectedCamera?.id, isOnline, streamVersion])
-
-  useEffect(() => {
-    return () => {
-      stopBrowserWebcam()
-    }
-  }, [selectedCamera?.id, stopBrowserWebcam])
-
-  useEffect(() => {
-    if (webcamActive && videoRef.current && mediaStreamRef.current) {
-      videoRef.current.srcObject = mediaStreamRef.current
-      videoRef.current.play?.().catch(() => {})
-    }
-  }, [webcamActive])
-
-  useEffect(() => {
-    if (soundEnabled && activePredatorAlert) {
+    const alertKey = `${activeAlert.predatorClass || ''}-${activeAlert.frameId ?? ''}-${activeAlert.capturedAt || ''}`
+    if (lastSirenKeyRef.current !== alertKey) {
+      lastSirenKeyRef.current = alertKey
       playPredatorSiren()
     }
-  }, [soundEnabled, activePredatorAlert])
+  }, [isRunningForSiren, activeAlert])
 
-  if (cameraList.length === 0 || !selectedCamera) {
+  if (!cameraId || !ai) {
     return (
-      <section className="swiftlet-card swiftlet-camera-card">
+      <section className="swiftlet-card swiftlet-camera-card" data-testid="ai-camera-card">
         <div className="swiftlet-card-heading swiftlet-camera-heading">
           <div>
-            <h2>Camera AI trực tiếp</h2>
-            <p>Chưa có camera khả dụng cho nhà yến này.</p>
+            <h2>Camera AI</h2>
+            <p>Chưa có camera AI được đăng ký cho nhà yến này.</p>
           </div>
         </div>
       </section>
     )
   }
 
-  const currentIndex = cameraList.findIndex(
-    (item) => item.id === selectedCamera.id,
-  )
-
-  function moveCamera(offset) {
-    const nextIndex =
-      (currentIndex + offset + cameraList.length) % cameraList.length
-
-    onCameraChange(cameraList[nextIndex].id)
-  }
-
-  function startVideoCaptureLoop(camId) {
-    if (!canvasRef.current) {
-      canvasRef.current = document.createElement('canvas')
-    }
-    captureTimerRef.current = setInterval(() => {
-      const video = videoRef.current
-      if (!video || video.readyState < 2 || inFlightRef.current) return
-      const rawW = video.videoWidth || 1280
-      const rawH = video.videoHeight || 720
-      const maxW = 960
-      const scale = rawW > maxW ? maxW / rawW : 1
-      const w = Math.round(rawW * scale)
-      const h = Math.round(rawH * scale)
-      const canvas = canvasRef.current
-      if (canvas.width !== w) canvas.width = w
-      if (canvas.height !== h) canvas.height = h
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return
-      ctx.drawImage(video, 0, 0, w, h)
-      inFlightRef.current = true
-      canvas.toBlob(
-        async (blob) => {
-          try {
-            if (blob) {
-              const detRes = await camerasApi.pushCameraFrame(camId, blob, {
-                params: strictFilterRef.current ? { strict: 'true' } : undefined,
-              })
-              if (detRes && onDirectDetection) {
-                onDirectDetection(camId, detRes)
-              }
-            }
-          } catch {
-            // Ignore transient frame drop
-          } finally {
-            inFlightRef.current = false
-          }
-        },
-        'image/jpeg',
-        0.9,
-      )
-    }, 80)
-  }
-
-  async function handleToggleAi() {
-    if (actionLoading) return
-    setActionLoading(true)
-    setWebcamError(null)
-    try {
-      if (webcamActive || localActive) {
-        stopBrowserWebcam()
-        if (onStopCamera) {
-          await onStopCamera(selectedCamera.id).catch(() => {})
-        }
-      } else if (isOnline && onStopCamera) {
-        await onStopCamera(selectedCamera.id)
-      } else if (!isOnline && sourceInput === 'browser-webcam') {
-        if (!navigator.mediaDevices?.getUserMedia) {
-          setWebcamError('Trình duyệt không hỗ trợ Webcam (yêu cầu localhost hoặc HTTPS).')
-          return
-        }
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: false,
-        })
-        mediaStreamRef.current = stream
-        setWebcamActive(true)
-        startVideoCaptureLoop(selectedCamera.id)
-      } else if (!isOnline && sourceInput === 'local-file') {
-        if (!localFile || !localMediaUrl) {
-          setWebcamError('Vui lòng chọn 1 file Ảnh hoặc Video từ máy trước khi bấm Bắt đầu AI.')
-          return
-        }
-        setLocalActive(true)
-        if (localMediaType === 'video') {
-          startVideoCaptureLoop(selectedCamera.id)
-        } else {
-          // Push 2 consecutive frames so PredatorMonitor (min_consecutive_frames=2) fires immediately
-          const opts = {
-            params: strictFilterRef.current ? { strict: 'true' } : undefined,
-          }
-          const detRes = await camerasApi.pushCameraFrame(selectedCamera.id, localFile, opts)
-          if (detRes && onDirectDetection) {
-            onDirectDetection(selectedCamera.id, detRes)
-          }
-          setTimeout(() => {
-            camerasApi
-              .pushCameraFrame(selectedCamera.id, localFile, opts)
-              .then((res2) => {
-                if (res2 && onDirectDetection) onDirectDetection(selectedCamera.id, res2)
-              })
-              .catch(() => {})
-          }, 180)
-        }
-      } else if (!isOnline && onStartCamera) {
-        setStreamError(false)
-        await onStartCamera(selectedCamera.id, {
-          source: sourceInput.trim() || 'ai-pipeline/data/samples/10s.mp4',
-          strict: strictFilter,
-          line: lineConfig.line,
-          insideSide: lineConfig.insideSide,
-        })
-      }
-    } catch (err) {
-      stopBrowserWebcam()
-      setWebcamError(err?.message || 'Không thể khởi động nguồn camera AI.')
-    } finally {
-      setActionLoading(false)
-    }
-  }
-
-  const baseStreamUrl =
-    !USE_MOCK && isOnline ? camerasApi.getCameraStreamUrl(selectedCamera.id) : null
-  const streamUrl = baseStreamUrl
-    ? `${baseStreamUrl}${baseStreamUrl.includes('?') ? '&' : '?'}v=${streamVersion}`
-    : null
+  const status = ai.status
+  const view = resolveAiCameraView(ai, cameraId)
+  const { running, sourceMode, source, counts, detections } = view
+  const webcamOn = ai.webcam.state === 'STREAMING' || ai.webcam.state === 'REQUESTING'
+  const detection = running ? ai.detection : null
 
   return (
-    <section className="swiftlet-card swiftlet-camera-card">
+    <section
+      className="swiftlet-card swiftlet-camera-card ai-camera-card"
+      data-testid="ai-camera-card"
+      data-source-mode={sourceMode}
+      data-session-state={ai.sessionState}
+    >
       <div className="swiftlet-card-heading swiftlet-camera-heading">
         <div>
           <div className="swiftlet-live-title">
-            <i className={isOnline ? '' : 'offline'} />
-            <h2>Camera AI trực tiếp</h2>
+            <i className={running ? '' : 'offline'} />
+            <h2>Camera AI · {camera.code || cameraId}</h2>
           </div>
-
-          <p>
-            {selectedCamera.zoneName} · {selectedCamera.name}
-          </p>
+          <p>{camera.name}</p>
         </div>
-
-        <div className="swiftlet-camera-controls">
-          <div className="swiftlet-camera-switcher">
-            <button
-              type="button"
-              className="swiftlet-camera-arrow"
-              onClick={() => moveCamera(-1)}
-              aria-label="Camera trước"
-            >
-              <ArrowIcon direction="left" />
-            </button>
-
-            <EnvironmentSelect
-              value={selectedCamera.id}
-              onChange={onCameraChange}
-              options={cameraList.map((item) => ({
-                value: item.id,
-                label: `${item.id} · ${item.name}${
-                  item.status === 'OFFLINE' ? ' · Offline' : ''
-                }`,
-              }))}
-            />
-
-            <button
-              type="button"
-              className="swiftlet-camera-arrow"
-              onClick={() => moveCamera(1)}
-              aria-label="Camera tiếp theo"
-            >
-              <ArrowIcon direction="right" />
-            </button>
-          </div>
-
-          <label className="swiftlet-box-toggle">
-            <input
-              type="checkbox"
-              checked={showBoxes}
-              disabled={!isOnline}
-              onChange={(event) =>
-                setShowBoxes(event.target.checked)
-              }
-            />
-
-            <span>ByteTrack & Khung</span>
-          </label>
-
-          <label className="swiftlet-box-toggle" title="Bật/tắt và kéo thả 2 đầu mút A-B của đường đếm Vào/Ra">
-            <input
-              type="checkbox"
-              checked={showLine}
-              onChange={(event) => setShowLine(event.target.checked)}
-            />
-
-            <span>Đường đếm</span>
-          </label>
-
-          {showLine && (
-            <button
-              type="button"
-              className="swiftlet-sound-btn"
-              onClick={() => {
-                setLineConfig((prev) => {
-                  const next = {
-                    ...prev,
-                    insideSide: prev.insideSide === 'positive' ? 'negative' : 'positive',
-                  }
-                  try {
-                    localStorage.setItem(`swiftlet_line_${sourceInput}`, JSON.stringify(next))
-                  } catch {
-                    // ignore
-                  }
-                  return next
-                })
-              }}
-              title="Đảo chiều phía nào là VÀO (áp dụng khi bấm Bắt đầu AI)"
-            >
-              Đảo chiều Vào/Ra
-            </button>
-          )}
-
-          <button
-            type="button"
-            className={`swiftlet-sound-btn ${soundEnabled ? 'on' : 'off'}`}
-            onClick={() => setSoundEnabled((prev) => !prev)}
-            title="Bật/tắt âm thanh cảnh báo thiên địch"
-          >
-            {soundEnabled ? 'Âm báo: Bật' : 'Âm báo: Tắt'}
-          </button>
-
-          <button
-            type="button"
-            className={`swiftlet-sound-btn ${strictFilter ? 'on' : 'off'}`}
-            onClick={() => {
-              const next = !strictFilter
-              setStrictFilter(next)
-              strictFilterRef.current = next
-              if (!USE_MOCK && selectedCamera?.id) {
-                camerasApi.setCameraFilter(selectedCamera.id, next).catch(() => {})
-              }
-            }}
-            title="Bật chế độ chống nhiễu chặt khi quay trong phòng nhiều vật lạ"
-          >
-            {strictFilter ? 'Lọc nhiễu: Chặt' : 'Lọc nhiễu: Chuẩn'}
-          </button>
-
-          {(onStartCamera || onStopCamera) && (
-            <div className="swiftlet-ai-control-group">
-              {!isOnline && (
-                <>
-                  <select
-                    className="swiftlet-source-preset"
-                    disabled={actionLoading}
-                    value={
-                      SOURCE_PRESETS.some((p) => p.value === sourceInput)
-                        ? sourceInput
-                        : 'custom'
-                    }
-                    onChange={(e) => {
-                      if (e.target.value !== 'custom') {
-                        setSourceInput(e.target.value)
-                      }
-                    }}
-                    aria-label="Chọn nguồn video mẫu hoặc RTSP"
-                  >
-                    {SOURCE_PRESETS.map((p) => (
-                      <option key={p.value} value={p.value}>
-                        {p.label}
-                      </option>
-                    ))}
-                    <option value="custom">Tùy chỉnh URL...</option>
-                  </select>
-                  {sourceInput === 'local-file' && (
-                    <input
-                      type="file"
-                      accept="image/*,video/*"
-                      className="swiftlet-file-input"
-                      disabled={actionLoading}
-                      onChange={handleLocalFileChange}
-                      aria-label="Chọn ảnh hoặc video từ máy"
-                    />
-                  )}
-                  {sourceInput !== 'browser-webcam' && sourceInput !== 'local-file' && (
-                    <input
-                      type="text"
-                      className="swiftlet-source-input"
-                      disabled={actionLoading}
-                      value={sourceInput}
-                      onChange={(e) => setSourceInput(e.target.value)}
-                      placeholder="rtsp://... hoặc đường dẫn video"
-                      aria-label="Nguồn video AI"
-                    />
-                  )}
-                </>
-              )}
-              <button
-                type="button"
-                className={`swiftlet-ai-action-btn ${isOnline ? 'stop' : 'start'}`}
-                onClick={handleToggleAi}
-                disabled={actionLoading}
-              >
-                {actionLoading
-                  ? 'Đang xử lý...'
-                  : isOnline
-                    ? 'Dừng AI'
-                    : 'Bắt đầu AI'}
-              </button>
-            </div>
-          )}
-        </div>
+        <span className={`ai-source-chip ai-source-chip--${source.className}`} data-testid="ai-source-mode">
+          {source.label}
+        </span>
       </div>
 
-      <div
-        className={`swiftlet-camera-view ${
-          !isOnline ? 'offline' : ''
-        }`}
-      >
-        <div className="swiftlet-camera-topbar">
-          <span
-            className={`swiftlet-live-badge ${
-              !isOnline ? 'offline' : ''
-            }`}
-          >
-            <i />
-            {isOnline ? 'LIVE' : 'OFFLINE'}
-          </span>
-
-          <span>
-            {selectedCamera.id} · {selectedCamera.name}
-          </span>
-        </div>
-
-        {activePredatorAlert && (
-          <div className="swiftlet-predator-banner" role="alert">
-            <div>
-              <strong>CẢNH BÁO THIÊN ĐỊCH:</strong>{' '}
-              <span>
-                {activePredatorAlert.title} ({activePredatorAlert.confidence}%) ·{' '}
-                {activePredatorAlert.time}
-              </span>
-            </div>
-            {onDismissPredatorAlert && (
-              <button type="button" onClick={onDismissPredatorAlert}>
-                Đóng
-              </button>
-            )}
-          </div>
-        )}
-
-        {webcamError && (
-          <div className="swiftlet-predator-banner" role="alert">
-            <span>{webcamError}</span>
-            <button type="button" onClick={() => setWebcamError(null)}>
-              Đóng
-            </button>
-          </div>
-        )}
-
-        {isOnline ? (
-          <div className="swiftlet-camera-stage" ref={stageRef}>
-            {webcamActive ? (
-              <video
-                ref={videoRef}
-                autoPlay
-                playsInline
-                muted
-                className="swiftlet-camera-stream"
-              />
-            ) : localActive && localMediaUrl ? (
-              localMediaType === 'video' ? (
-                <video
-                  ref={videoRef}
-                  src={localMediaUrl}
-                  autoPlay
-                  loop
-                  playsInline
-                  muted
-                  className="swiftlet-camera-stream"
-                />
-              ) : (
-                <img
-                  src={localMediaUrl}
-                  alt="Ảnh test AI"
-                  className="swiftlet-camera-stream"
-                />
-              )
-            ) : streamUrl && !streamError ? (
-              <img
-                key={`${selectedCamera.id}-${streamVersion}`}
-                className="swiftlet-camera-stream"
-                src={streamUrl}
-                alt={`Live stream ${selectedCamera.name}`}
-                onError={() => setStreamError(true)}
-              />
-            ) : (
-              <div className="swiftlet-camera-placeholder">
-                <span className="swiftlet-camera-icon">
-                  <CameraIcon />
-                </span>
-
-                <strong>Camera trực tiếp</strong>
-
-                <small>
-                  {streamError
-                    ? 'Đang chờ khung hình từ AI Service...'
-                    : 'Luồng camera sẽ được kết nối từ Camera Node'}
-                </small>
-              </div>
-            )}
-
-            {showLine && (() => {
-              const [[ax, ay], [bx, by]] = lineConfig.line
-              const x1 = ax * 100
-              const y1 = ay * 100
-              const x2 = bx * 100
-              const y2 = by * 100
-              const mx = (x1 + x2) / 2
-              const my = (y1 + y2) / 2
-              const dx = x2 - x1
-              const dy = y2 - y1
-              const len = Math.hypot(dx, dy) || 1
-              // In image coords (y down), cross(a, b, p) > 0 is (-dy, +dx) normal side
-              const sign = lineConfig.insideSide === 'positive' ? 1 : -1
-              const nx = (-dy / len) * sign * 5.5
-              const ny = (dx / len) * sign * 5.5
-              return (
-                <>
-                  <svg
-                    className="swiftlet-count-line-overlay"
-                    viewBox="0 0 100 100"
-                    preserveAspectRatio="none"
-                    aria-hidden="true"
-                  >
-                    <line
-                      x1={x1}
-                      y1={y1}
-                      x2={x2}
-                      y2={y2}
-                      stroke="#22d3ee"
-                      strokeWidth="0.7"
-                      strokeDasharray="2.2 1.4"
-                    />
-                    <line
-                      x1={mx}
-                      y1={my}
-                      x2={mx + nx}
-                      y2={my + ny}
-                      stroke="#4ade80"
-                      strokeWidth="0.75"
-                    />
-                  </svg>
-                  <span
-                    className="swiftlet-count-dir-badge"
-                    style={{
-                      left: `${Math.max(4, Math.min(92, mx + nx))}%`,
-                      top: `${Math.max(6, Math.min(92, my + ny))}%`,
-                    }}
-                  >
-                    VÀO
-                  </span>
-                  {[0, 1].map((idx) => (
-                    <button
-                      key={`line-handle-${idx}`}
-                      type="button"
-                      className={`swiftlet-line-handle ${draggingHandle === idx ? 'dragging' : ''}`}
-                      style={{
-                        left: `${lineConfig.line[idx][0] * 100}%`,
-                        top: `${lineConfig.line[idx][1] * 100}%`,
-                      }}
-                      onPointerDown={(e) => {
-                        e.preventDefault()
-                        setDraggingHandle(idx)
-                      }}
-                      title={`Kéo điểm ${idx === 0 ? 'A' : 'B'} của đường đếm (áp dụng khi Bắt đầu AI)`}
-                    >
-                      {idx === 0 ? 'A' : 'B'}
-                    </button>
-                  ))}
-                </>
-              )
-            })()}
-
-            {showBoxes && (selectedCamera.trackTrails || []).length > 0 && (
-              <svg
-                className="swiftlet-track-overlay"
-                viewBox="0 0 100 100"
-                preserveAspectRatio="none"
-                aria-hidden="true"
-              >
-                {(selectedCamera.trackTrails || []).map((trail) => (
-                  <polyline
-                    key={`trail-${trail.id}`}
-                    fill="none"
-                    stroke={trail.className === 'predator' ? '#ef4444' : '#f59e0b'}
-                    strokeWidth="0.7"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    points={trail.points}
-                  />
-                ))}
-              </svg>
-            )}
-
-            {showBoxes &&
-              (selectedCamera.detections || []).map((detection) => (
-                <DetectionBox
-                  key={detection.id}
-                  className={detection.className}
-                  label={detection.label}
-                  confidence={detection.confidence}
-                  labelInsideTop={detection.labelInsideTop}
-                  labelAlignRight={detection.labelAlignRight}
-                  style={detection.style}
-                />
-              ))}
-
-            <div className="swiftlet-camera-bottom">
-              <span>
-                YOLO · ByteTrack ({(selectedCamera.detections || []).length} tracks)
-              </span>
-
-              <span>
-                {selectedCamera.resolution} ·{' '}
-                {selectedCamera.fps ? `${selectedCamera.fps} FPS · ` : ''}
-                {selectedCamera.node}
-              </span>
-            </div>
-          </div>
-        ) : (
-          <div className="swiftlet-camera-offline">
-            <span className="swiftlet-camera-icon">
-              <CameraIcon />
+      {ai.activePredatorAlert && running && (
+        <div className="swiftlet-predator-alert-banner" role="alert" data-testid="ai-predator-alert-banner">
+          <div>
+            <strong>⚠ {ai.activePredatorAlert.title}</strong>
+            <span>
+              Độ tin cậy: {ai.activePredatorAlert.confidence}% · Frame #{ai.activePredatorAlert.frameId}
+              {sourceMode === 'SAMPLE_15S' || sourceMode === 'DEMO_VIDEO'
+                ? ' · (Chế độ Demo — chỉ cảnh báo trên giao diện, không gửi FCM thật)'
+                : ''}
             </span>
+          </div>
+          <button
+            type="button"
+            onClick={ai.dismissPredatorAlert}
+            aria-label="Đóng cảnh báo thiên địch"
+            data-testid="ai-predator-alert-dismiss"
+          >
+            Đã hiểu
+          </button>
+        </div>
+      )}
 
-            <strong>Không có tín hiệu camera</strong>
+      <div className="ai-camera-actions">
+        <button
+          type="button"
+          onClick={ai.startSample15s}
+          disabled={ai.sessionState === 'UNAVAILABLE' || webcamOn}
+          data-testid="ai-start-sample-15s"
+        >
+          Video mẫu 15s (INT05)
+        </button>
+        <button
+          type="button"
+          onClick={ai.startDemo}
+          disabled={ai.sessionState === 'UNAVAILABLE' || webcamOn}
+          data-testid="ai-start-demo"
+        >
+          Video kiểm thử tổng hợp
+        </button>
+        <button
+          type="button"
+          onClick={() => ai.startWebcam(videoRef.current)}
+          disabled={ai.sessionState === 'UNAVAILABLE' || webcamOn}
+          data-testid="ai-start-webcam"
+        >
+          Bật webcam máy này
+        </button>
+        <button
+          type="button"
+          onClick={() => fileRef.current?.click()}
+          disabled={ai.sessionState === 'UNAVAILABLE' || webcamOn || ai.upload.state === 'UPLOADING'}
+          data-testid="ai-upload-video"
+        >
+          Video từ máy
+        </button>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="video/mp4,.mp4"
+          hidden
+          data-testid="ai-upload-input"
+          onChange={(e) => {
+            const f = e.target.files?.[0]
+            e.target.value = ''
+            if (f) ai.startUpload(f)
+          }}
+        />
+        <button
+          type="button"
+          onClick={ai.toggleStrictFilter}
+          disabled={ai.sessionState === 'UNAVAILABLE'}
+          data-testid="ai-toggle-strict"
+        >
+          {ai.strictFilter ? 'Lọc nhiễu: Nghiêm ngặt' : 'Lọc nhiễu: Chuẩn V2'}
+        </button>
+        <button
+          type="button"
+          onClick={ai.stopSession}
+          disabled={!running && !webcamOn && ai.upload.state !== 'UPLOADING'}
+          data-testid="ai-stop"
+        >
+          Dừng
+        </button>
+      </div>
 
-            <p>
-              Không thể kết nối tới {selectedCamera.node}.
-              Kiểm tra nguồn điện hoặc kết nối mạng của thiết bị.
-            </p>
-
-            <small>
-              {selectedCamera.id} · {selectedCamera.zoneName}
-            </small>
+      <div className="ai-camera-stage">
+        <video
+          ref={videoRef}
+          className={`ai-camera-video ${ai.webcam.state === 'STREAMING' || ai.webcam.state === 'REQUESTING' ? '' : 'is-hidden'}`}
+          muted
+          playsInline
+          data-testid="ai-webcam-preview"
+        />
+        {sourceMode === 'LOCAL_CAMERA' && webcamOn && (
+          <DetectionOverlay detection={detection} width={status?.width} height={status?.height} className="ai-camera-overlay" />
+        )}
+        {sourceMode === 'UPLOADED_VIDEO' && ai.upload.objectUrl && (
+          <>
+            <video
+              className="ai-camera-video"
+              src={ai.upload.objectUrl}
+              muted
+              autoPlay
+              playsInline
+              controls
+              data-testid="ai-upload-preview"
+            />
+            {running && <DetectionOverlay detection={detection} width={status?.width} height={status?.height} className="ai-camera-overlay" />}
+          </>
+        )}
+        {sourceMode === 'UPLOADED_VIDEO' && !ai.upload.objectUrl && (
+          <div className="ai-camera-schematic">
+            <DetectionOverlay detection={detection} width={status?.width} height={status?.height} className="ai-camera-schematic-canvas" />
+            <small>Video được tải lên từ phiên khác — chỉ hiển thị sơ đồ vị trí phát hiện.</small>
           </div>
         )}
+        {(sourceMode === 'SAMPLE_15S' || sourceMode === 'DEMO_VIDEO') && (
+          ai.framePreviewUrl ? (
+            <>
+              <img
+                src={ai.framePreviewUrl}
+                alt="Khung hình video AI trực tiếp"
+                className="ai-camera-video"
+                data-testid="ai-server-frame-preview"
+              />
+              <DetectionOverlay detection={detection} width={status?.width} height={status?.height} className="ai-camera-overlay" />
+            </>
+          ) : (
+            <div className="ai-camera-schematic">
+              <DetectionOverlay detection={detection} width={status?.width} height={status?.height} className="ai-camera-schematic-canvas" />
+              <small>
+                {sourceMode === 'SAMPLE_15S'
+                  ? 'Đang nạp khung hình từ video mẫu 15s (INT05)…'
+                  : 'Sơ đồ vị trí phát hiện của AI trên video kiểm thử tổng hợp.'}
+              </small>
+            </div>
+          )
+        )}
+        {(sourceMode === 'UNAVAILABLE' || sourceMode === 'OFFLINE') && !webcamOn && (
+          <div className="ai-camera-empty" data-testid="ai-camera-unavailable">
+            <strong>{ai.sessionState === 'UNAVAILABLE' ? 'Dịch vụ AI không khả dụng' : 'Chưa có nguồn hình ảnh'}</strong>{' '}
+            <span>
+              {ai.sessionState === 'UNAVAILABLE'
+                ? 'Không kết nối được AI Service. Không có số liệu nào được hiển thị thay thế.'
+                : 'Camera chưa có phiên AI. Chọn "Video mẫu 15s (INT05)", "Video từ máy", "Bật webcam máy này" hoặc "Video kiểm thử tổng hợp".'}
+            </span>
+          </div>
+        )}
+      </div>
+
+      <p className="ai-camera-note">{source.note}</p>
+      {ai.upload.state !== 'IDLE' && (
+        <p className={ai.upload.error ? 'ai-camera-error' : 'ai-camera-note'} data-testid="ai-upload-status">
+          {ai.upload.fileName ? `${ai.upload.fileName} (${ai.upload.sizeMB} MB) · ` : ''}
+          {ai.upload.state === 'UPLOADING'
+            ? 'Đang tải video lên AI Service…'
+            : ai.upload.error
+              ? ai.upload.error
+              : view.phase === 'COMPLETED'
+                ? 'AI đã xử lý xong toàn bộ video — kết quả bên dưới thuộc phiên này.'
+                : running
+                  ? 'AI đang xử lý video (tốc độ thực, tối đa 10 khung/giây). Preview là bản phát cục bộ trên máy bạn.'
+                  : 'Phiên phân tích video đã kết thúc.'}
+        </p>
+      )}
+      {(ai.webcam.error || ai.actionError || ai.error || status?.errorMessage) && (
+        <p className="ai-camera-error" data-testid="ai-camera-error">
+          {ai.webcam.error || ai.actionError || ai.error || `${status.errorCode}: ${status.errorMessage}`}
+        </p>
+      )}
+
+      <dl className="ai-camera-runtime" data-testid="ai-runtime">
+        <div><dt>Trạng thái AI</dt><dd>{view.runtimeLabel}</dd></div>
+        <div><dt>Model / Tracker</dt><dd>{status ? `${status.modelVersion} · ${status.trackerType}` : '--'}</dd></div>
+        <div><dt>FPS xử lý</dt><dd>{running ? status.fps.toFixed(1) : '--'}</dd></div>
+        <div><dt>Khung đã xử lý</dt><dd>{view.status ? view.status.processedFrames : '--'}</dd></div>
+        <div><dt>Khung hình gần nhất</dt><dd>{status?.lastFrameAt ? formatRelativeTime(status.lastFrameAt) : '--'}</dd></div>
+        <div><dt>Webcam gửi / lỗi</dt><dd>{sourceMode === 'LOCAL_CAMERA' || webcamOn ? `${ai.webcam.sent} / ${ai.webcam.rejected}` : '--'}</dd></div>
+      </dl>
+
+      <div className="ai-camera-results">
+        <div data-testid="ai-detections">
+          <strong>Phát hiện mới nhất</strong>
+          {detections.length === 0 ? (
+            <span className="ai-muted">{running ? 'Không có đối tượng trong khung gần nhất' : '--'}</span>
+          ) : (
+            <ul>
+              {detections.slice(0, 6).map((d, i) => {
+                const displayTrack = normalizeDisplayTrackId(d.trackId)
+                return (
+                  <li key={`${d.trackId ?? 'x'}-${i}`}>
+                    {CLASS_LABEL[d.class] || d.class} · {(d.confidence * 100).toFixed(0)}%{displayTrack != null ? ` · track #${displayTrack}` : ''}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </div>
+        <div data-testid="ai-counts">
+          <strong>Đếm qua vạch (phiên hiện tại)</strong>
+          {counts ? (
+            <span>
+              Vào <b data-testid="ai-count-entry">{counts.entryCount}</b> · Ra <b data-testid="ai-count-exit">{counts.exitCount}</b> · Ròng {counts.netChange}
+              <small> · cập nhật {formatRelativeTime(counts.recordedAt)}</small>
+            </span>
+          ) : (
+            <span className="ai-muted">Chưa có số liệu đếm</span>
+          )}
+        </div>
       </div>
     </section>
   )
