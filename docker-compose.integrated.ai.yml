@@ -203,7 +203,7 @@ services:
       AI_METADATA_CACHE_TTL_SECONDS: "60.0"
       AI_LOAD_CONFIGURED_CAMERAS: "false"
       AI_MODEL_PATH: ${AI_MODEL_PATH:-models/best.pt}
-      AI_SAMPLE_15S_VIDEO_PATH: /app/ai-pipeline/data/samples/15s.mp4
+      AI_SAMPLE_15S_VIDEO_PATH: /ai-pipeline/data/samples/15s.mp4
       AI_DEMO_PUBLISH_EXTERNAL_ALERTS: ${AI_DEMO_PUBLISH_EXTERNAL_ALERTS:-false}
       AI_ANALYTICS_INCLUDE_DEMO_COUNTS: ${AI_ANALYTICS_INCLUDE_DEMO_COUNTS:-false}
       AI_LOCAL_FRAME_MIN_INTERVAL_S: "0.15"
@@ -305,6 +305,7 @@ services:
       NOTIFICATION_SERVICE_URL: http://notification-service:8004
       ANALYTICS_SERVICE_URL: http://analytics-service:8005
       ANALYTICS_SERVICE_DEPLOYED: "true"
+      AI_INTERNAL_SERVICE_KEY: "internal_psk_key_swiftletcare_service_mesh_2026"
       REDIS_URL: redis://redis:6379/1
     depends_on:
       management-service:
