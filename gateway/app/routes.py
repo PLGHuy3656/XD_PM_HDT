@@ -38,7 +38,7 @@ from app.auth import (
     revoke_token,
 )
 from app.config import settings
-from app.proxy import proxy_handler, validate_path_security
+from app.proxy import internal_service_headers_for, proxy_handler, validate_path_security
 from app.resource_guard import (
     extract_param_safe,
     is_valid_uuid,
@@ -1544,28 +1544,291 @@ async def proxy_ai_camera_frame(
     )
 
 
+# INT02 / INT05: interactive AI camera sessions (DEMO_VIDEO / SAMPLE_15S / LOCAL_CAMERA / UPLOADED_VIDEO)
+MAX_AI_FRAME_BYTES = 1_500_000
+MAX_AI_VIDEO_BYTES = 64 * 1024 * 1024
+
+
+async def _resolve_camera_context(camera_id: str, request: Request) -> Dict[str, Optional[str]]:
+    """Authorise the caller for the camera, then read farm/zone AUTHORITATIVELY from Management."""
+    canonical_camera_id = await resolve_camera_access(camera_id, request)
+    client = getattr(request.app.state, "http_client", None)
+    owns_client = client is None
+    if owns_client:
+        client = httpx.AsyncClient()
+    try:
+        resp = await client.get(
+            f"{settings.management_service_url.rstrip('/')}/api/cameras/{canonical_camera_id}",
+            headers={
+                "Authorization": f"Bearer {getattr(request.state, 'raw_token', '')}",
+                "X-Correlation-ID": getattr(request.state, "correlation_id", "unknown-cid"),
+                "Accept": "application/json",
+            },
+            timeout=settings.management_timeout_seconds,
+        )
+    except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service Unavailable: Management unreachable") from exc
+    finally:
+        if owns_client:
+            await client.aclose()
+    if resp.status_code != status.HTTP_200_OK:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden: Camera metadata could not be resolved")
+    data = resp.json() if resp.content else {}
+    farm_id = str(data.get("farm_id") or data.get("farmId") or "").strip() or None
+    zone_id = str(data.get("zone_id") or data.get("zoneId") or "").strip() or None
+    if not farm_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden: Camera is not bound to a farm")
+    return {"cameraId": canonical_camera_id, "farmId": farm_id, "zoneId": zone_id}
+
+
+async def _ai_internal_post(request: Request, path: str, json_body: Optional[Dict[str, Any]] = None) -> Response:
+    client = getattr(request.app.state, "http_client", None)
+    owns_client = client is None
+    if owns_client:
+        client = httpx.AsyncClient()
+    try:
+        resp = await client.post(
+            f"{settings.ai_service_url.rstrip('/')}{path}",
+            json=json_body,
+            headers={
+                **internal_service_headers_for(settings.ai_service_url),
+                "X-Correlation-ID": getattr(request.state, "correlation_id", "unknown-cid"),
+            },
+            timeout=settings.ai_timeout_seconds,
+        )
+    except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service Unavailable: AI Service unreachable") from exc
+    finally:
+        if owns_client:
+            await client.aclose()
+    try:
+        content = resp.json()
+    except ValueError:
+        content = {"detail": resp.text[:200]}
+    return JSONResponse(status_code=resp.status_code, content=content)
+
+
 @router.post(
-    "/api/v1/ai/cameras/{camera_id}/filter",
-    tags=["AI Service - Cameras"],
-    summary="Toggle live strict anti-noise filter mode for an authorized AI camera",
+    "/api/v1/ai/cameras/{camera_id}/session",
+    tags=["AI Service - Camera Sessions (INT02/INT05)"],
+    summary="Start a DEMO_VIDEO, SAMPLE_15S or LOCAL_CAMERA AI session for an authorised camera",
 )
-async def proxy_ai_camera_filter(
+async def proxy_ai_camera_session_start(
     request: Request,
     camera_id: str,
-    current_user: Dict[str, Any] = Depends(require_any_authenticated),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "FARM_OWNER", "TECHNICIAN")),
 ) -> Response:
-    _check_path_security(request, f"cameras/{camera_id}/filter")
+    _check_path_security(request, f"cameras/{camera_id}/session")
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    mode = body.get("mode") if isinstance(body, dict) else None
+    if mode not in ("DEMO_VIDEO", "SAMPLE_15S", "LOCAL_CAMERA") or (isinstance(body, dict) and set(body.keys()) - {"mode"}):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Body must be exactly {\"mode\": \"DEMO_VIDEO\" | \"SAMPLE_15S\" | \"LOCAL_CAMERA\"}",
+        )
+    ctx = await _resolve_camera_context(camera_id, request)
+    return await _ai_internal_post(
+        request,
+        f"/api/v1/ai/cameras/{ctx['cameraId']}/sessions",
+        {"mode": mode, "farmId": ctx["farmId"], "zoneId": ctx["zoneId"]},
+    )
+
+
+@router.get(
+    "/api/v1/ai/cameras/{camera_id}/frame.jpg",
+    tags=["AI Service - Camera Sessions (INT05)"],
+    summary="Get latest JPEG frame for an authorised camera (header-authenticated, no query JWT)",
+)
+async def proxy_ai_camera_frame_jpeg(
+    request: Request,
+    camera_id: str,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "FARM_OWNER", "TECHNICIAN")),
+) -> Response:
+    _check_path_security(request, f"cameras/{camera_id}/frame.jpg")
     canonical_camera_id = await resolve_camera_access(
         camera_id,
         request,
-        locked_detail="Forbidden: AI camera filter control is restricted pending camera-to-farm resolver",
+        locked_detail="Forbidden: AI camera frame access is restricted pending camera-to-farm resolver",
     )
     return await proxy_handler.forward(
         request=request,
         upstream_base_url=settings.ai_service_url,
-        upstream_path=f"/api/v1/ai/cameras/{canonical_camera_id}/filter",
+        upstream_path=f"/api/v1/ai/cameras/{canonical_camera_id}/frame.jpg",
+        timeout=settings.ai_timeout_seconds,
+        canonical_query="",
+    )
+
+
+@router.post(
+    "/api/v1/ai/cameras/{camera_id}/filter",
+    tags=["AI Service - Camera Sessions (INT05)"],
+    summary="Toggle live strict anti-noise filter mode for an authorised camera",
+)
+async def proxy_ai_camera_filter(
+    request: Request,
+    camera_id: str,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "FARM_OWNER", "TECHNICIAN")),
+) -> Response:
+    _check_path_security(request, f"cameras/{camera_id}/filter")
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict) or not isinstance(body.get("strict"), bool) or (set(body.keys()) - {"strict"}):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Body must be exactly {\"strict\": true | false}",
+        )
+    canonical_camera_id = await resolve_camera_access(camera_id, request)
+    return await _ai_internal_post(
+        request,
+        f"/api/v1/ai/cameras/{canonical_camera_id}/filter",
+        {"strict": body["strict"]},
+    )
+
+
+@router.post(
+    "/api/v1/ai/cameras/{camera_id}/session/stop",
+    tags=["AI Service - Camera Sessions (INT02)"],
+    summary="Stop the AI session of an authorised camera",
+)
+async def proxy_ai_camera_session_stop(
+    request: Request,
+    camera_id: str,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "FARM_OWNER", "TECHNICIAN")),
+) -> Response:
+    _check_path_security(request, f"cameras/{camera_id}/session/stop")
+    canonical_camera_id = await resolve_camera_access(camera_id, request)
+    return await _ai_internal_post(request, f"/api/v1/ai/cameras/{canonical_camera_id}/stop")
+
+
+@router.post(
+    "/api/v1/ai/cameras/{camera_id}/frames",
+    tags=["AI Service - Camera Sessions (INT02)"],
+    summary="Push one webcam frame (JPEG/PNG) into the camera's LOCAL_CAMERA session",
+)
+async def proxy_ai_camera_frames_ingest(
+    request: Request,
+    camera_id: str,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "FARM_OWNER", "TECHNICIAN")),
+) -> Response:
+    _check_path_security(request, f"cameras/{camera_id}/frames")
+    ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype not in ("image/jpeg", "image/png"):
+        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail="Frames must be image/jpeg or image/png")
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > MAX_AI_FRAME_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Frame too large")
+    canonical_camera_id = await resolve_camera_access(camera_id, request)
+    body = await request.body()
+    if len(body) > MAX_AI_FRAME_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Frame too large")
+    return await proxy_handler.forward(
+        request=request,
+        upstream_base_url=settings.ai_service_url,
+        upstream_path=f"/api/v1/ai/cameras/{canonical_camera_id}/frames",
         timeout=settings.ai_timeout_seconds,
     )
+
+
+@router.post(
+    "/api/v1/ai/cameras/{camera_id}/video",
+    tags=["AI Service - Camera Sessions (INT02)"],
+    summary="Upload a local MP4 video for real AI inference on an authorised camera",
+)
+async def proxy_ai_camera_video_upload(
+    request: Request,
+    camera_id: str,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "FARM_OWNER", "TECHNICIAN")),
+) -> Response:
+    _check_path_security(request, f"cameras/{camera_id}/video")
+    ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype != "video/mp4":
+        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail="Chỉ hỗ trợ video MP4 (video/mp4)")
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > MAX_AI_VIDEO_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Video vượt giới hạn 64 MB")
+    ctx = await _resolve_camera_context(camera_id, request)
+
+    async def capped_body():
+        sent = 0
+        async for chunk in request.stream():
+            sent += len(chunk)
+            if sent > MAX_AI_VIDEO_BYTES:
+                raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Video vượt giới hạn 64 MB")
+            yield chunk
+
+    params = {"farmId": ctx["farmId"]}
+    if ctx["zoneId"]:
+        params["zoneId"] = ctx["zoneId"]
+    client = getattr(request.app.state, "http_client", None)
+    owns_client = client is None
+    if owns_client:
+        client = httpx.AsyncClient()
+    try:
+        resp = await client.post(
+            f"{settings.ai_service_url.rstrip('/')}/api/v1/ai/cameras/{ctx['cameraId']}/uploads",
+            params=params,
+            content=capped_body(),
+            headers={
+                **internal_service_headers_for(settings.ai_service_url),
+                "Content-Type": "video/mp4",
+                "X-Correlation-ID": getattr(request.state, "correlation_id", "unknown-cid"),
+            },
+            timeout=httpx.Timeout(120.0, connect=5.0),
+        )
+    except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service Unavailable: AI Service unreachable") from exc
+    finally:
+        if owns_client:
+            await client.aclose()
+    try:
+        content = resp.json()
+    except ValueError:
+        content = {"detail": resp.text[:200]}
+    return JSONResponse(status_code=resp.status_code, content=content)
+
+
+@router.get(
+    "/api/v1/ai/farms/{farm_id}/events",
+    tags=["AI Service - Events (INT02)"],
+    summary="Recent AI events of one authorised farm",
+)
+async def proxy_ai_farm_events(
+    request: Request,
+    farm_id: str,
+    limit: int = Query(default=20, ge=1, le=100),
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "FARM_OWNER", "TECHNICIAN")),
+) -> Response:
+    _check_path_security(request, f"farms/{farm_id}/events")
+    canonical_farm_id = await resolve_farm_access(farm_id, request)
+    client = getattr(request.app.state, "http_client", None)
+    owns_client = client is None
+    if owns_client:
+        client = httpx.AsyncClient()
+    try:
+        resp = await client.get(
+            f"{settings.ai_service_url.rstrip('/')}/api/v1/ai/events",
+            params={"farmId": canonical_farm_id, "limit": limit},
+            headers={
+                **internal_service_headers_for(settings.ai_service_url),
+                "X-Correlation-ID": getattr(request.state, "correlation_id", "unknown-cid"),
+            },
+            timeout=settings.ai_timeout_seconds,
+        )
+    except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service Unavailable: AI Service unreachable") from exc
+    finally:
+        if owns_client:
+            await client.aclose()
+    if resp.status_code != status.HTTP_200_OK:
+        return JSONResponse(status_code=status.HTTP_502_BAD_GATEWAY, content={"detail": "AI events unavailable"})
+    events = resp.json() if resp.content else []
+    safe = [e for e in events if isinstance(e, dict) and str(e.get("farmId") or "") == canonical_farm_id]
+    return JSONResponse(status_code=status.HTTP_200_OK, content=safe)
 
 
 class _AsyncUpstreamWS:

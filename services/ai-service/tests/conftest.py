@@ -1,9 +1,12 @@
 """Pytest configuration for services/ai-service."""
 from __future__ import annotations
 
+import os
 import socket
 import sys
 from pathlib import Path
+
+os.environ.setdefault("AI_LOAD_CONFIGURED_CAMERAS", "false")
 
 SERVICE_ROOT = Path(__file__).resolve().parent.parent
 AI_PIPELINE_SRC = SERVICE_ROOT.parent.parent / "ai-pipeline" / "src"

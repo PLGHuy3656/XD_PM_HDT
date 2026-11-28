@@ -103,6 +103,20 @@ class DomainEventPublisherRuntimeSink(BaseRuntimeSink):
             )
             return
 
+        # INT05-B Safety Gate: Do not publish external RabbitMQ / FCM alerts from built-in demo videos
+        # (DEMO_VIDEO / SAMPLE_15S) unless AI_DEMO_PUBLISH_EXTERNAL_ALERTS is explicitly enabled.
+        # In-page UI predator alerts and state_store ring-buffer events remain active for demo visibility.
+        from app.config import settings
+
+        if getattr(event, "sourceMode", None) in ("DEMO_VIDEO", "SAMPLE_15S") and not settings.ai_demo_publish_external_alerts:
+            logger.info(
+                "[PUBLISHER SINK] Suppressed external RabbitMQ/FCM alert for demo session (%s) on camera '%s' class='%s'",
+                event.sourceMode,
+                event.cameraId,
+                pred_cls,
+            )
+            return
+
         # Invariant 3: Resolve farmId and zoneId without fabricating fake IDs
         raw_farm_id = event.farmId.strip() if event.farmId and event.farmId.strip() else None
         raw_zone_id = event.zoneId.strip() if event.zoneId and event.zoneId.strip() else None

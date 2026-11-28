@@ -201,6 +201,16 @@ services:
       SERVICE_PORT: 8003
       AI_METADATA_MANAGEMENT_ENABLED: "true"
       AI_METADATA_CACHE_TTL_SECONDS: "60.0"
+      AI_LOAD_CONFIGURED_CAMERAS: "false"
+      AI_MODEL_PATH: ${AI_MODEL_PATH:-models/best.pt}
+      AI_SAMPLE_15S_VIDEO_PATH: /app/ai-pipeline/data/samples/15s.mp4
+      AI_DEMO_PUBLISH_EXTERNAL_ALERTS: ${AI_DEMO_PUBLISH_EXTERNAL_ALERTS:-false}
+      AI_ANALYTICS_INCLUDE_DEMO_COUNTS: ${AI_ANALYTICS_INCLUDE_DEMO_COUNTS:-false}
+      AI_LOCAL_FRAME_MIN_INTERVAL_S: "0.15"
+      AI_LOCAL_SESSION_IDLE_TIMEOUT_S: "20"
+    volumes:
+      - ./ai-pipeline/models:/app/ai-pipeline/models:ro
+      - ./ai-pipeline/data/samples:/app/ai-pipeline/data/samples:ro
     depends_on:
       postgres-demo:
         condition: service_healthy

@@ -1,6 +1,6 @@
-# SwiftletCare AI pipeline - cấu hình chung (AI-FR-002, AI-NFR-005)
+# SwiftletCare AI pipeline - cấu hình chung (AI-FR-002, AI-NFR-005, INT05 V2)
 model:
-  path: models/best.pt        # YOLO26, classes: 0 swiftlet, 1 rat, 2 snake
+  path: models/best.pt        # YOLO26n V2 balanced, classes: 0 swiftlet, 1 rat, 2 snake (fallback: models/best_v1_backup.pt)
   imgsz: 640                  # khớp đúng kích thước train 640x640 kết hợp SAHI 2x2 tiles trong detection_guard.py
   device: auto                # auto | cpu | cuda:0
   half: false
@@ -9,7 +9,7 @@ model:
 
 tracker:
   type: bytetrack             # bytetrack | centroid (fallback, không cần ultralytics)
-  frame_rate: 15              # khớp tốc độ 1-pass nhanh của V2
+  frame_rate: 15              # khớp tốc độ 1-pass của V2 trên CPU
   track_high_thresh: 0.12
   track_low_thresh: 0.06
   new_track_thresh: 0.12
@@ -19,10 +19,10 @@ tracker:
   centroid_max_missed: 5
 
 counting:
-  min_track_hits: 2           # track phải tồn tại >= N frame mới được tính
   method: virtual_line        # đề xuất ở Open Question 7.3
   inside_side: positive       # phía "trong nhà" của đường đếm: positive | negative
   report_interval_s: 5        # chu kỳ đẩy số liệu đếm lên Backend
+  min_track_hits: 2           # track phải tồn tại >= N frame mới được tính
   window_s: 0                 # 0 = không tự xoay vòng cửa sổ theo thời gian (AI-FR-015)
 
 predator:

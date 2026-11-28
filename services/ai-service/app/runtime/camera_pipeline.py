@@ -8,6 +8,7 @@ Does NOT know about FastAPI, WebSocket, RabbitMQ, FCM, Frontend, or long-term An
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time
 import uuid
@@ -15,6 +16,8 @@ from collections import deque
 from typing import Callable, Deque, List, Optional
 
 import cv2
+
+log = logging.getLogger("swiftletcare.ai.camera_pipeline")
 
 from app.config import RuntimeCameraConfig
 from app.runtime.sink import NullRuntimeSink, RuntimeEventSink
@@ -32,6 +35,8 @@ from app.schemas.canonical import (
 )
 from swiftletcare_ai.counter import LineCounter
 from swiftletcare_ai.detector import BaseDetector
+from swiftletcare_ai.frame_clean import FrameCleaner
+from swiftletcare_ai.postfilter import DetectionFilter
 from swiftletcare_ai.predator import PredatorMonitor
 from swiftletcare_ai.schemas import Detection as TV2Detection, FramePacket
 from swiftletcare_ai.snapshot import SnapshotStore, draw_detections
@@ -57,6 +62,11 @@ class CameraPipeline:
         model_version: str = "yolo26n-best",
         tracker_type: str = "bytetrack",
         max_fps: float = 0.0,
+        frame_cleaner: Optional[FrameCleaner] = None,
+        detection_filter: Optional[DetectionFilter] = None,
+        max_reconnects: int = 5,
+        reconnect_delay_s: float = 2.0,
+        count_window_s: float = 0.0,
     ) -> None:
         self.camera_config = camera_config
         self.detector = detector
@@ -71,6 +81,13 @@ class CameraPipeline:
         self.model_version = model_version
         self.tracker_type = tracker_type
         self.max_fps = max_fps
+        self.frame_cleaner = frame_cleaner
+        self.detection_filter = detection_filter
+        self.max_reconnects = max(0, int(max_reconnects))
+        self.reconnect_delay_s = max(0.01, float(reconnect_delay_s))
+        self.count_window_s = max(0.0, float(count_window_s))
+        self._stop_event = threading.Event()
+        self._count_lock = threading.Lock()
 
         # Runtime state
         self._source: Optional[FrameSource] = None
@@ -89,6 +106,7 @@ class CameraPipeline:
 
         # Counting session state
         self._window_started_at: Optional[str] = None
+        self._window_start_ts: Optional[float] = None
         self._last_emitted_entry: int = 0
         self._last_emitted_exit: int = 0
         self._last_count_report_ts: Optional[float] = None
@@ -104,8 +122,12 @@ class CameraPipeline:
         self._predator_absent_frames: dict[str, int] = {"rat": 0, "snake": 0}
         self._predator_last_center: dict[int, tuple[float, float]] = {}
 
-        # Frigate-style MOG2 motion-assisted swiftlet detector for fixed CCTV/video cameras (disabled on handheld webcam push)
-        self._motion_assist_enabled: bool = (camera_config.source_type != "push")
+        # Frigate-style MOG2 motion-assisted swiftlet detector for fixed CCTV/video cameras
+        # (disabled on handheld webcam push / LOCAL_CAMERA)
+        source_mode = str(getattr(camera_config, "source_mode", "") or "").upper()
+        self._motion_assist_enabled: bool = (
+            camera_config.source_type != "push" and source_mode != "LOCAL_CAMERA"
+        )
         self._bg_subtractor = (
             cv2.createBackgroundSubtractorMOG2(history=120, varThreshold=38, detectShadows=False)
             if self._motion_assist_enabled
@@ -121,12 +143,11 @@ class CameraPipeline:
         self._display_hold_max_missed: int = 4
         self._display_hold_min_hits: int = 2
 
-        # Latest JPEG frame cache for MJPEG live streaming (clean frame, low-latency ~15 FPS; UI renders unified boxes)
+        # INT05-B: Latest JPEG frame cache for authenticated frame preview (~12-15 FPS cap)
         self._jpeg_lock = threading.Lock()
         self._latest_jpeg: Optional[bytes] = None
         self._last_jpeg_ts: float = 0.0
         self._jpeg_min_interval: float = 1.0 / 15.0
-        self._stop_requested: bool = False
 
         # Emit initial STARTING status
         self._emit_status()
@@ -184,6 +205,8 @@ class CameraPipeline:
             updatedAt=updated_at or epoch_to_iso8601_utc(),
             errorCode=self._error_code,
             errorMessage=self._error_message,
+            sourceMode=getattr(self.camera_config, "source_mode", None),
+            sessionEnded="COMPLETED" if getattr(getattr(self.camera_config, "source", None), "completed", False) else None,
         )
 
     def _emit_status(self, updated_at: Optional[str] = None) -> CameraRuntimeStatus:
@@ -220,23 +243,77 @@ class CameraPipeline:
             return self._emit_status(updated_at=updated_at)
         return self._build_status(updated_at=updated_at)
 
+    def stop(self) -> None:
+        """Signal the pipeline run loop to terminate gracefully."""
+        self._stop_event.set()
+
+    def reset_stop(self) -> None:
+        """Clear the stop flag prior to starting a new run."""
+        self._stop_event.clear()
+
+    def reset_counts(self) -> CountUpdate:
+        """Reset virtual line counter and window start time immediately."""
+        now_iso = epoch_to_iso8601_utc()
+        with self._count_lock:
+            self._window_started_at = now_iso
+            self._window_start_ts = self._last_frame_ts or time.time()
+            self._last_count_report_ts = self._window_start_ts
+            if self._counter is not None:
+                self._counter.reset_counts()
+            self._last_emitted_entry = 0
+            self._last_emitted_exit = 0
+
+            update = CountUpdate(
+                cameraId=self.camera_id,
+                farmId=self.farm_id,
+                zoneId=self.zone_id,
+                frameId=self._last_frame_id,
+                recordedAt=now_iso,
+                windowStartedAt=self._window_started_at,
+                entryCount=0,
+                exitCount=0,
+                netChange=0,
+                deltaEntry=0,
+                deltaExit=0,
+            )
+            self.sink.on_count(update)
+            return update
+
+    @property
+    def is_stopping(self) -> bool:
+        return self._stop_event.is_set()
+
+    def _is_live_source(self, src: Optional[FrameSource] = None) -> bool:
+        if src is not None and getattr(src, "kind", "") in ("rtsp", "mjpeg", "webcam"):
+            return True
+        st = str(getattr(self.camera_config, "source_type", "")).lower()
+        if st in ("rtsp", "mjpeg", "webcam"):
+            return True
+        raw_src = getattr(self.camera_config, "source", None)
+        if isinstance(raw_src, str) and raw_src.lower().startswith(("rtsp://", "rtsps://", "http://", "https://")):
+            return True
+        return False
+
+    def _open_frame_source(self) -> FrameSource:
+        if self._source_factory is not None:
+            src = self._source_factory(self.camera_config)
+        elif isinstance(self.camera_config.source, FrameSource):
+            src = self.camera_config.source
+        else:
+            src = open_source(
+                self.camera_id,
+                self.camera_config.source,
+                self.camera_config.source_type,
+                max_fps=self.max_fps,
+            )
+        self._source = src
+        self._source_connected = True
+        return src
+
     def open(self) -> FrameSource:
         """Open the configured FrameSource or transition to ERROR on failure."""
         try:
-            if self._source_factory is not None:
-                src = self._source_factory(self.camera_config)
-            elif isinstance(self.camera_config.source, FrameSource):
-                src = self.camera_config.source
-            else:
-                src = open_source(
-                    self.camera_id,
-                    self.camera_config.source,
-                    self.camera_config.source_type,
-                    max_fps=self.max_fps,
-                )
-            self._source = src
-            self._source_connected = True
-            return src
+            return self._open_frame_source()
         except Exception as exc:
             self._transition_to_error(
                 error_code="SOURCE_OPEN_FAILED",
@@ -256,15 +333,21 @@ class CameraPipeline:
 
     @staticmethod
     def normalize_snapshot_ref(raw_ref: Optional[str]) -> Optional[str]:
-        """Ensure raw filesystem paths are converted to safe relative snapshot URLs."""
+        """Ensure raw filesystem paths (Windows or POSIX) are converted to safe relative snapshot URLs."""
         if not raw_ref:
             return None
         cleaned = raw_ref.strip()
         if not cleaned:
             return None
-        if cleaned.startswith(("/", "http://", "https://")):
+        if (
+            cleaned.startswith(("/api/v1/ai/snapshots/", "/snapshots/", "http://", "https://"))
+            and ".." not in cleaned
+            and "\\" not in cleaned
+        ):
             return cleaned
         filename = cleaned.replace("\\", "/").rsplit("/", 1)[-1]
+        if not filename or filename in (".", ".."):
+            return None
         return f"/api/v1/ai/snapshots/{filename}"
 
     @staticmethod
@@ -324,22 +407,49 @@ class CameraPipeline:
             )
             return None
 
-        h, w = int(pkt.image.shape[0]), int(pkt.image.shape[1])
+        cleaned_img = pkt.image
+        if self.frame_cleaner is not None:
+            cleaned_img, info = self.frame_cleaner.clean(pkt.image)
+            if cleaned_img is None:
+                self._transition_to_degraded(
+                    error_code="INVALID_FRAME",
+                    error_message=f"Frame {pkt.frame_id} rejected by cleaner: {info.get('reason', 'unknown')}",
+                    updated_at=captured_at,
+                )
+                return None
+
+        h, w = int(cleaned_img.shape[0]), int(cleaned_img.shape[1])
         self._height, self._width = h, w
         self._last_frame_id = int(pkt.frame_id)
 
-        if self._counter is None:
-            self._counter = LineCounter.from_normalized(
-                self.camera_config.line,
-                pkt.image.shape,
-                inside_side=self.camera_config.inside_side,
-                min_hits=self.min_track_hits,
-            )
-            self._window_started_at = captured_at
+        with self._count_lock:
+            if self._counter is None:
+                self._counter = LineCounter.from_normalized(
+                    self.camera_config.line,
+                    cleaned_img.shape,
+                    inside_side=self.camera_config.inside_side,
+                    min_hits=self.min_track_hits,
+                )
+                self._window_started_at = captured_at
+                self._window_start_ts = pkt.timestamp
+            elif (
+                self.count_window_s > 0.0
+                and self._window_start_ts is not None
+                and (pkt.timestamp - self._window_start_ts) >= self.count_window_s
+            ):
+                self._emit_count_update(pkt.frame_id, captured_at, pkt.timestamp)
+                self._counter.reset_counts()
+                self._last_emitted_entry = 0
+                self._last_emitted_exit = 0
+                self._window_started_at = captured_at
+                self._window_start_ts = pkt.timestamp
+
+            if self._window_start_ts is None:
+                self._window_start_ts = pkt.timestamp
 
         # 1. Object Detection (Ultralytics preprocessing is encapsulated inside YoloDetector.detect)
         try:
-            raw_detections: List[TV2Detection] = self.detector.detect(pkt.image)
+            raw_detections: List[TV2Detection] = self.detector.detect(cleaned_img)
         except Exception as exc:
             self._transition_to_error(
                 error_code="INFERENCE_ERROR",
@@ -348,6 +458,9 @@ class CameraPipeline:
                 updated_at=captured_at,
             )
             raise
+
+        if self.detection_filter is not None:
+            raw_detections = self.detection_filter.apply(raw_detections, cleaned_img.shape)
 
         # 2. Split swiftlets vs other classes (predators) exactly as in TV2's pipeline
         swiftlets = [d for d in raw_detections if d.cls == "swiftlet"]
@@ -359,7 +472,7 @@ class CameraPipeline:
             import numpy as np
 
             self._motion_frame_count += 1
-            fg = self._bg_subtractor.apply(pkt.image)
+            fg = self._bg_subtractor.apply(cleaned_img)
             if self._motion_frame_count > 8:
                 fg_ratio = float(np.count_nonzero(fg)) / float(max(1, h * w))
                 # Only use motion blobs on stationary scenes (skip if camera shakes or scene cuts)
@@ -387,10 +500,10 @@ class CameraPipeline:
 
         # 3. Track swiftlets
         try:
-            tracked_swiftlets = self.tracker.update(swiftlets, pkt.image.shape) if swiftlets else []
+            tracked_swiftlets = self.tracker.update(swiftlets, cleaned_img.shape) if swiftlets else []
             # Keep tracker internal state advancing even on empty swiftlet frames
             if not swiftlets:
-                self.tracker.update([], pkt.image.shape)
+                self.tracker.update([], cleaned_img.shape)
         except Exception as exc:
             self._transition_to_error(
                 error_code="TRACKER_ERROR",
@@ -412,14 +525,15 @@ class CameraPipeline:
                     unmatched_swiftlets.append(det)
 
         if unmatched_swiftlets:
-            for d in self._swiftlet_fallback_tracker.update(unmatched_swiftlets, pkt.image.shape):
+            for d in self._swiftlet_fallback_tracker.update(unmatched_swiftlets, cleaned_img.shape):
                 tid = (5000 + d.track_id) if d.track_id is not None else None
                 display_swiftlets.append(TV2Detection(d.cls, d.confidence, list(d.bbox), tid))
         else:
-            self._swiftlet_fallback_tracker.update([], pkt.image.shape)
+            self._swiftlet_fallback_tracker.update([], cleaned_img.shape)
 
         # 4. Update LineCounter using real current-frame tracked swiftlets (NEVER held boxes)
-        crossings = self._counter.update(display_swiftlets, pkt.frame_id)
+        with self._count_lock:
+            crossings = self._counter.update(display_swiftlets, pkt.frame_id)
 
         # 4b. Track predators (rat/snake) with secondary tracker + Velocity Physics Guard:
         # Ground predators (rat/snake) never fly mid-air at >6.5% frame_width per frame;
@@ -428,7 +542,7 @@ class CameraPipeline:
         valid_predators_for_monitor: List[TV2Detection] = []
         if others:
             max_ground_step = 0.065 * float(max(1, w))
-            for d in self._predator_tracker.update(others, pkt.image.shape):
+            for d in self._predator_tracker.update(others, cleaned_img.shape):
                 tid = (10000 + d.track_id) if d.track_id is not None else None
                 cx = 0.5 * (d.bbox[0] + d.bbox[2])
                 cy = 0.5 * (d.bbox[1] + d.bbox[3])
@@ -446,7 +560,7 @@ class CameraPipeline:
                 tracked_others.append(pred_obj)
                 valid_predators_for_monitor.append(pred_obj)
         else:
-            self._predator_tracker.update([], pkt.image.shape)
+            self._predator_tracker.update([], cleaned_img.shape)
 
         # 5. Evaluate PredatorMonitor (reset cooldown if predator left frame for >= 5 frames)
         present_predator_classes = {d.cls for d in valid_predators_for_monitor if d.cls in ("rat", "snake")}
@@ -460,6 +574,9 @@ class CameraPipeline:
                         self.predator_monitor._last_fire.pop(p_cls, None)
 
         fired_predators = self.predator_monitor.update(valid_predators_for_monitor, pkt.timestamp)
+
+        # 5b. Cache latest JPEG frame for authenticated frame preview
+        self._update_latest_jpeg(cleaned_img)
 
         # 6. Update runtime metrics & lifecycle state (STARTING/DEGRADED -> ONLINE or ONLINE -> DEGRADED)
         self._processed_frames += 1
@@ -489,14 +606,11 @@ class CameraPipeline:
         if prev_status != self._status or self._processed_frames == 1:
             self._emit_status(updated_at=captured_at)
 
-        if self._stop_requested:
-            return None
-
-        # 7. Produce & emit canonical DetectionResult
+        # 7. Produce & emit canonical DetectionResult with Display-only Track Hold
         combined_detections = display_swiftlets + tracked_others
 
         # Display-only Track Hold (max 4 missed frames for confirmed tracks with >= 2 hits):
-        # Keeps UI/WebSocket boxes smooth across brief motion-blur misses WITHOUT ever feeding
+        # Keeps UI boxes smooth across brief motion-blur misses WITHOUT ever feeding
         # held boxes into PredatorMonitor (Step 5) or LineCounter (Step 4).
         live_track_ids = set()
         for det in combined_detections:
@@ -522,7 +636,6 @@ class CameraPipeline:
                 expired_tids.append(tid)
             elif entry["hits"] >= self._display_hold_min_hits:
                 held_det: TV2Detection = entry["det"]
-                # Avoid holding a box if a new live detection already covers the same spot
                 from app.runtime.detection_guard import compute_iou
 
                 if not any(compute_iou(held_det.bbox, live.bbox) >= 0.40 for live in combined_detections):
@@ -531,9 +644,6 @@ class CameraPipeline:
             self._display_track_memory.pop(tid, None)
 
         ui_detections = combined_detections + held_detections
-
-        # Sync clean latest JPEG frame (unified crisp HTML/CSS boxes rendered on Frontend, no green OpenCV line/boxes)
-        self._update_latest_jpeg(pkt.image)
 
         canonical_detections = [
             self.adapt_detection(d) for d in ui_detections
@@ -550,13 +660,14 @@ class CameraPipeline:
         self.sink.on_detection(det_result)
 
         # 8. Produce & emit canonical CountUpdate when crossings occur, on initial frame, or on interval
-        should_emit_count = (
-            bool(crossings)
-            or self._last_count_report_ts is None
-            or (pkt.timestamp - self._last_count_report_ts) >= self.count_report_interval_s
-        )
-        if should_emit_count:
-            self._emit_count_update(pkt.frame_id, captured_at, pkt.timestamp)
+        with self._count_lock:
+            should_emit_count = (
+                bool(crossings)
+                or self._last_count_report_ts is None
+                or (pkt.timestamp - self._last_count_report_ts) >= self.count_report_interval_s
+            )
+            if should_emit_count:
+                self._emit_count_update(pkt.frame_id, captured_at, pkt.timestamp)
 
         # 9. Produce & emit canonical AIEvent for each triggered predator alert
         for pred_det in fired_predators:
@@ -566,8 +677,8 @@ class CameraPipeline:
             if self.snapshot_store is not None:
                 try:
                     annotated = draw_detections(
-                        pkt.image,
-                        tracked_swiftlets + others,
+                        cleaned_img,
+                        tracked_swiftlets + (tracked_others if tracked_others else others),
                         line=(self._counter.a, self._counter.b),
                         counts=(self._counter.entry, self._counter.exit),
                     )
@@ -598,6 +709,7 @@ class CameraPipeline:
                     "confidence": pred_det.confidence,
                     "bbox": BoundingBox.from_xyxy(pred_det.bbox),
                     "snapshot": snapshot_ref,
+                    "sourceMode": getattr(self.camera_config, "source_mode", None),
                 }
             )
             self.sink.on_event(ai_event)
@@ -606,9 +718,6 @@ class CameraPipeline:
 
     def close(self) -> CameraRuntimeStatus:
         """Close the frame source and transition ONLINE/DEGRADED/STARTING -> OFFLINE."""
-        self._stop_requested = True
-        with self._jpeg_lock:
-            self._latest_jpeg = None
         if self._source is not None:
             try:
                 self._source.close()
@@ -627,39 +736,119 @@ class CameraPipeline:
         return self._emit_status(updated_at=updated_at)
 
     def run(self, max_frames: int = 0) -> CameraRuntimeStatus:
-        """Open source, process frames up to `max_frames` (0 = all), and close cleanly."""
-        self._stop_requested = False
-        src = self.open()
+        """Process frames up to `max_frames` (0 = all), with auto-reconnect for live streams."""
+        count = 0
+        reconnect_attempts = 0
+        is_live_cfg = self._is_live_source(None)
+
         try:
-            for count, pkt in enumerate(src, start=1):
-                if self._stop_requested:
+            while not self._stop_event.is_set():
+                if self._source is None:
+                    try:
+                        src = self._open_frame_source()
+                    except Exception as open_exc:
+                        if (is_live_cfg or self._is_live_source(None)) and not self._stop_event.is_set():
+                            reconnect_attempts += 1
+                            if reconnect_attempts > self.max_reconnects:
+                                self._transition_to_error(
+                                    error_code="STREAM_LOST",
+                                    error_message=f"Exceeded {self.max_reconnects} reconnect retries: {open_exc}",
+                                    source_connected=False,
+                                )
+                                break
+                            self._transition_to_degraded(
+                                error_code="STREAM_RECONNECTING",
+                                error_message=f"Open failed, reconnect attempt {reconnect_attempts}/{self.max_reconnects}: {open_exc}",
+                            )
+                            delay = min(30.0, self.reconnect_delay_s * (2 ** (reconnect_attempts - 1)))
+                            if self._stop_event.wait(delay):
+                                break
+                            continue
+                        else:
+                            self._transition_to_error(
+                                error_code="SOURCE_OPEN_FAILED",
+                                error_message=str(open_exc),
+                                source_connected=False,
+                            )
+                            raise
+                else:
+                    src = self._source
+
+                is_live = self._is_live_source(src)
+
+                try:
+                    for pkt in src:
+                        if self._stop_event.is_set():
+                            break
+                        self.process_packet(pkt)
+                        count += 1
+                        reconnect_attempts = 0
+                        if max_frames > 0 and count >= max_frames:
+                            break
+                except Exception as stream_exc:
+                    if self._stop_event.is_set():
+                        break
+                    if is_live:
+                        log.warning("Stream error on camera %s: %s", self.camera_id, stream_exc)
+                    else:
+                        if self._status != "ERROR":
+                            self._transition_to_error(
+                                error_code="PIPELINE_RUNTIME_ERROR",
+                                error_message=str(stream_exc),
+                                source_connected=False,
+                            )
+                        raise
+
+                if self._stop_event.is_set():
                     break
-                self.process_packet(pkt)
                 if max_frames > 0 and count >= max_frames:
                     break
 
+                if not is_live:
+                    break
+
+                reconnect_attempts += 1
+                if reconnect_attempts > self.max_reconnects:
+                    self._transition_to_error(
+                        error_code="STREAM_LOST",
+                        error_message=f"Stream dropped, gave up after {self.max_reconnects} retries",
+                        source_connected=False,
+                    )
+                    break
+
+                self._transition_to_degraded(
+                    error_code="STREAM_RECONNECTING",
+                    error_message=f"Stream dropped, reconnect attempt {reconnect_attempts}/{self.max_reconnects}",
+                )
+                if self._source is not None:
+                    try:
+                        self._source.close()
+                    except Exception:
+                        pass
+                    self._source = None
+                    self._source_connected = False
+
+                delay = min(30.0, self.reconnect_delay_s * (2 ** (reconnect_attempts - 1)))
+                if self._stop_event.wait(delay):
+                    break
+
             # Flush any un-emitted count changes before closing
-            if (
-                self._counter is not None
-                and self._last_frame_at is not None
-                and self._last_frame_ts is not None
-                and (
-                    self._counter.entry != self._last_emitted_entry
-                    or self._counter.exit != self._last_emitted_exit
-                )
-            ):
-                self._emit_count_update(
-                    self._last_frame_id,
-                    self._last_frame_at,
-                    self._last_frame_ts,
-                )
-        except Exception as exc:
-            if self._status != "ERROR":
-                self._transition_to_error(
-                    error_code="PIPELINE_RUNTIME_ERROR",
-                    error_message=str(exc),
-                    source_connected=False,
-                )
+            with self._count_lock:
+                if (
+                    self._counter is not None
+                    and self._last_frame_at is not None
+                    and self._last_frame_ts is not None
+                    and (
+                        self._counter.entry != self._last_emitted_entry
+                        or self._counter.exit != self._last_emitted_exit
+                    )
+                ):
+                    self._emit_count_update(
+                        self._last_frame_id,
+                        self._last_frame_at,
+                        self._last_frame_ts,
+                    )
+        except Exception:
             raise
         finally:
             if self._source is not None:

@@ -45,6 +45,8 @@ class RuntimeCameraConfig:
     farm_id: Optional[str] = None
     zone_id: Optional[str] = None
     autostart: bool = False
+    # INT02: provenance of the frames (CONFIGURED | DEMO_VIDEO | LOCAL_CAMERA | LAN_CAMERA)
+    source_mode: str = "CONFIGURED"
 
     @classmethod
     def from_tv2_camera_config(
@@ -235,9 +237,71 @@ class Settings(BaseSettings):
         default=60.0,
         validation_alias=AliasChoices("ai_metadata_cache_ttl_seconds", "AI_METADATA_CACHE_TTL_SECONDS"),
     )
-    ai_camera_metadata_json: str = Field(
+
+    # INT02 interactive camera sessions (Gateway-authorised). The demo video is a SERVER-SIDE
+    # file; clients can never choose a path or URL.
+    ai_demo_video_path: str = Field(
+        default_factory=lambda: str(
+            (AI_PIPELINE_DIR / "data" / "samples" / "fixture_swiftlet_bidirectional.avi").resolve()
+        ),
+        validation_alias=AliasChoices("ai_demo_video_path", "AI_DEMO_VIDEO_PATH"),
+    )
+    # INT05-B: built-in 15-second real infrared swiftlet & predator demo video (server-side only)
+    ai_sample_15s_video_path: str = Field(
+        default_factory=lambda: str(
+            (AI_PIPELINE_DIR / "data" / "samples" / "15s.mp4").resolve()
+        ),
+        validation_alias=AliasChoices("ai_sample_15s_video_path", "AI_SAMPLE_15S_VIDEO_PATH"),
+    )
+    # INT05-A: optional model path override for instant V2 <-> V1 rollback
+    ai_model_path: str = Field(
         default="",
-        validation_alias=AliasChoices("ai_camera_metadata_json", "AI_CAMERA_METADATA_JSON"),
+        validation_alias=AliasChoices("ai_model_path", "AI_MODEL_PATH"),
+    )
+    # INT05-B Safety Gates: prevent demo video sessions (DEMO_VIDEO / SAMPLE_15S) from sending
+    # real external FCM push alerts or polluting production NiFi Analytics counts unless explicitly enabled
+    ai_demo_publish_external_alerts: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("ai_demo_publish_external_alerts", "AI_DEMO_PUBLISH_EXTERNAL_ALERTS"),
+    )
+    ai_analytics_include_demo_counts: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("ai_analytics_include_demo_counts", "AI_ANALYTICS_INCLUDE_DEMO_COUNTS"),
+    )
+    ai_local_frame_max_bytes: int = Field(
+        default=1_500_000,
+        validation_alias=AliasChoices("ai_local_frame_max_bytes", "AI_LOCAL_FRAME_MAX_BYTES"),
+    )
+    ai_local_frame_min_interval_s: float = Field(
+        default=0.15,
+        validation_alias=AliasChoices("ai_local_frame_min_interval_s", "AI_LOCAL_FRAME_MIN_INTERVAL_S"),
+    )
+    ai_local_session_idle_timeout_s: float = Field(
+        default=20.0,
+        validation_alias=AliasChoices("ai_local_session_idle_timeout_s", "AI_LOCAL_SESSION_IDLE_TIMEOUT_S"),
+    )
+    # INT02-F02: user-uploaded video sessions (temp files, server-generated names, auto-deleted)
+    ai_upload_dir: str = Field(
+        default="/tmp/swiftletcare-ai-uploads",
+        validation_alias=AliasChoices("ai_upload_dir", "AI_UPLOAD_DIR"),
+    )
+    ai_upload_max_bytes: int = Field(
+        default=64 * 1024 * 1024,
+        validation_alias=AliasChoices("ai_upload_max_bytes", "AI_UPLOAD_MAX_BYTES"),
+    )
+    ai_upload_max_duration_s: float = Field(
+        default=300.0,
+        validation_alias=AliasChoices("ai_upload_max_duration_s", "AI_UPLOAD_MAX_DURATION_S"),
+    )
+    ai_upload_max_width: int = 1920
+    ai_upload_max_height: int = 1080
+    ai_upload_max_fps: float = Field(
+        default=10.0,
+        validation_alias=AliasChoices("ai_upload_max_fps", "AI_UPLOAD_MAX_FPS"),
+    )
+    ai_upload_max_sessions: int = Field(
+        default=2,
+        validation_alias=AliasChoices("ai_upload_max_sessions", "AI_UPLOAD_MAX_SESSIONS"),
     )
     ai_allowed_source_dirs: list[str] = Field(
         default_factory=lambda: [str((AI_PIPELINE_DIR / "data" / "samples").resolve())],
@@ -246,8 +310,11 @@ class Settings(BaseSettings):
     ai_allowed_model_paths: list[str] = Field(
         default_factory=lambda: [
             str((AI_PIPELINE_DIR / "models" / "best.pt").resolve()),
+            str((AI_PIPELINE_DIR / "models" / "best_v1_backup.pt").resolve()),
             "ai-pipeline/models/best.pt",
+            "ai-pipeline/models/best_v1_backup.pt",
             "models/best.pt",
+            "models/best_v1_backup.pt",
         ],
         validation_alias=AliasChoices("ai_allowed_model_paths", "AI_ALLOWED_MODEL_PATHS"),
     )

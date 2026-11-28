@@ -1,12 +1,13 @@
 """Clean, high-speed domain guard for YOLO26n V2 (mAP50 = 0.975: swiftlet, rat, snake).
 
 Calibrated specifically for the balanced V2 `best.pt` without modifying core `swiftletcare_ai/`:
-1. Blank/corrupted frame guard (rejects solid-color frames `std < 3.0`).
-2. Conditional low-light CLAHE enhancement (only when mean luma < 75).
-3. Strict 3-class allowlist (`swiftlet`, `rat`, `snake`) with V2-calibrated thresholds:
-   - Standard (`strict=False`): swiftlet >= 0.35, rat >= 0.45, snake >= 0.45 (1-pass full speed).
-   - Strict (`strict=True`): swiftlet >= 0.55, rat >= 0.68, snake >= 0.65 (+ H-Flip check on borderline predators).
-4. Fair Class-Agnostic NMS (`IoU >= 0.50`) purely by V2 confidence (no artificial class boost).
+1. Blank/corrupted frame guard (rejects solid-color frames `std < 1.0`).
+2. Adaptive two-tier low-light LAB CLAHE enhancement (when mean luma < 120).
+3. SAHI 2x2 overlapping tiles (58%x58%, ~16% overlap) batched with full-frame pass at native 640x640.
+4. Strict 3-class allowlist (`swiftlet`, `rat`, `snake`) with V2-calibrated thresholds:
+   - Standard (`strict=False`): swiftlet >= 0.12, rat >= 0.45, snake >= 0.25.
+   - Strict (`strict=True`): swiftlet >= 0.40, rat >= 0.60, snake >= 0.48 (+ H-Flip check on borderline predators).
+5. Fair Class-Agnostic NMS (`IoU >= 0.45` / `IoS >= 0.70`) with same-class nested-box fusion.
 """
 from __future__ import annotations
 
@@ -123,7 +124,7 @@ def class_agnostic_nms(
 
 
 class EnhancedYoloDetector(BaseDetector):
-    """High-speed 1-pass wrapper for YOLO26n V2 with optional Strict mode consensus."""
+    """High-speed 1-pass + SAHI 2x2 tile wrapper for YOLO26n V2 with optional Strict mode consensus."""
 
     def __init__(
         self,

@@ -14,6 +14,8 @@ RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/wh
 
 # Copy ai-pipeline library and configs to /ai-pipeline
 COPY ai-pipeline /ai-pipeline
+# INT02: reproducible SYNTHETIC demo fixtures (generated, never committed) for DEMO_VIDEO sessions
+RUN python /ai-pipeline/scripts/generate_test_fixtures.py
 
 # Copy ai-service source to /app
 COPY services/ai-service/app ./app
@@ -22,8 +24,7 @@ COPY services/ai-service/demo ./demo
 COPY services/ai-service/eval ./eval
 COPY services/ai-service/.env.example ./.env.example
 
-ENV PYTHONPATH="/app:/ai-pipeline/src" \
-    AI_LOAD_CONFIGURED_CAMERAS=true \
+ENV AI_LOAD_CONFIGURED_CAMERAS=true \
     RABBITMQ_ENABLED=true \
     AI_RUNTIME_INTERNAL_ENABLED=false \
     AI_CAMERA_CONTROL_REQUIRE_AUTH=true

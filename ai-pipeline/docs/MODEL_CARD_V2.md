@@ -1,17 +1,24 @@
 # Model Card — SwiftletCare AI V2 (`best.pt` Balanced)
 
 ## 1. Tổng quan Model
-- **Kiến trúc:** `YOLO26n` (khởi tạo từ `yolo26n.pt`, đầu vào `640×640`).
-- **Nhiệm vụ:** Phát hiện 3 đối tượng mục tiêu theo chuẩn Canonical V1:
+- **Kiến trúc:** `YOLO26n` (khởi tạo từ `yolo26n.pt`, đầu vào huấn luyện `640×640`, hỗ trợ suy luận đa tỉ lệ `640` / `960`).
+- **SHA-256 (`best.pt` V2 — `INDEPENDENTLY VERIFIED`):** `e85017bbfdea419910fc3607b4365ac21888650fe677e35dac1513f7d003da9c` (`5,460,677` bytes).
+- **SHA-256 (`best_v1_backup.pt` V1 — `INDEPENDENTLY VERIFIED`):** `4e771718c783364fc6f6de7b6eca2a7acb81e5a0c0602436a306fdbe6a4b0868` (`5,390,405` bytes).
+- **Nhiệm vụ:** Phát hiện 3 đối tượng mục tiêu theo chuẩn Canonical V1 (`INDEPENDENTLY VERIFIED` từ `names` trong checkpoint `.pt`):
   - `0`: `swiftlet` (Chim yến)
   - `1`: `rat` (Chuột — thiên địch)
   - `2`: `snake` (Rắn — thiên địch)
-- **Đánh giá nhanh:** Kết quả trên tập `test` sạch (**383 ảnh**, **0% rò rỉ dữ liệu**) đạt **mAP50 = 0.9749**, **mAP50-95 = 0.7752**, **Precision = 0.9502**, **Recall = 0.9598** — tăng vượt trội và cân bằng đều ở cả 3 lớp so với bản V1.
+- **Chỉ số Validation nhúng trực tiếp trong Checkpoint (`train_metrics` — `INDEPENDENTLY VERIFIED`):**
+  - `metrics/mAP50(B) = 0.97979`
+  - `metrics/mAP50-95(B) = 0.77749`
+  - `metrics/precision(B) = 0.95596`
+  - `metrics/recall(B) = 0.94972`
+- **Đánh giá trên tập Test độc lập (`REPORTED` từ Colab evaluation):** Kết quả trên tập `test` sạch (**383 ảnh**, **0% rò rỉ dữ liệu**) đạt **mAP50 = 0.9749**, **mAP50-95 = 0.7752**, **Precision = 0.9502**, **Recall = 0.9598** — tăng vượt trội và cân bằng đều ở cả 3 lớp so với bản V1.
 
 ---
 
-## 2. Dữ liệu & Quy trình chuẩn hóa (70 / 20 / 10)
-Gộp từ 3 bộ dữ liệu sạch (`swiflet_dataset_new`, `rat_dataset`, `snake_dataset`) và bổ sung ảnh nền trống (`coco128` đã lọc bỏ lớp `bird`):
+## 2. Dữ liệu & Quy trình chuẩn hóa (70 / 20 / 10 — `REPORTED`)
+Gộp từ 3 bộ dữ liệu sạch (`swiflet_dataset_new`, `rat_dataset`, `snake_dataset`) và bổ sung ảnh nền trống (`coco128` đã lọc bỏ lớp `bird`), tổng cộng **4.076 ảnh**:
 - **Remap nhãn đồng nhất:** `swiflet_dataset_new (0 → 0)`, `rat_dataset (0 → 1)`, `snake_dataset (0 → 2)`.
 - **Làm sạch tự động:** Khử trùng lặp theo MD5 hash; chuyển đổi nhãn polygon sang YOLO bbox chuẩn `cx cy w h`; loại bỏ **794** ảnh rỗng/lỗi nhãn; **0** dòng bbox lỗi (`invalid_bbox_lines = 0`), **0** rò rỉ ảnh giữa 3 tập (`data_leakage = 0/0/0`).
 - **Phân chia phân tầng (Stratified 70 / 20 / 10):**
@@ -21,6 +28,7 @@ Gộp từ 3 bộ dữ liệu sạch (`swiflet_dataset_new`, `rat_dataset`, `sna
 | **train** | 2.903 | 71.2% | 226 | 1.226 / 11.763 | 1.026 / 1.271 | 425 / 425 |
 | **val** | 790 | 19.4% | 26 | 350 / 3.310 | 293 / 373 | 121 / 121 |
 | **test** | 383 | 9.4% | 0 | 176 / 1.740 | 146 / 178 | 61 / 61 |
+| **Tổng** | **4.076** | **100.0%** | **252** | **1.752 / 16.813** | **1.465 / 1.822** | **607 / 607** |
 
 ### Tập `train.txt` là gì và dùng để làm gì?
 - `train.txt` là **file danh sách đường dẫn ảnh huấn luyện** được khai báo trong `data.yaml` (`train: /content/dataset_balanced/train.txt`) thay vì trỏ trực tiếp vào thư mục `train/images`.
@@ -28,13 +36,13 @@ Gộp từ 3 bộ dữ liệu sạch (`swiflet_dataset_new`, `rat_dataset`, `sna
 
 ---
 
-## 3. Cấu hình huấn luyện (Google Colab T4 GPU)
+## 3. Cấu hình huấn luyện (Google Colab T4 GPU — `INDEPENDENTLY VERIFIED` trong `args` của `.pt`)
 - **Notebook:** `ai-pipeline/scripts/SwiftletCare_Rebalance_Train_Colab_v2.ipynb`
-- **Thông số chính:** `model=yolo26n.pt`, `imgsz=640`, `epochs=100` (`patience=25`), `batch=16`, `optimizer=AdamW`, `lr0=0.001`, `cos_lr=True`, `mosaic=0.8`, `copy_paste=0.25`, `fliplr=0.5`, `hsv_v=0.4`.
+- **Thông số chính:** `model=yolo26n.pt`, `data=/content/dataset_balanced/data.yaml`, `imgsz=640`, `epochs=100` (`patience=25`), `batch=16`, `optimizer=AdamW`, `lr0=0.001`, `cos_lr=True`, `close_mosaic=10`, `mosaic=0.8`, `copy_paste=0.25`, `fliplr=0.5`, `hsv_v=0.4`, `erasing=0.4`.
 
 ---
 
-## 4. Kết quả đánh giá & So sánh V1 vs. V2 (trên tập `test` sạch)
+## 4. Kết quả đánh giá & So sánh V1 vs. V2 (trên tập `test` sạch — `REPORTED`)
 
 | Lớp | Precision (V2) | Recall (V1 → **V2**) | AP50 (V1 → **V2**) | AP50-95 (V1 → **V2**) |
 |---|---:|---:|---:|---:|
@@ -50,18 +58,12 @@ Gộp từ 3 bộ dữ liệu sạch (`swiflet_dataset_new`, `rat_dataset`, `sna
 
 ---
 
-## 5. Cách triển khai & Sử dụng trong hệ thống SwiftletCare
-1. Copy file `best.pt` mới đè vào:
-   ```text
-   ai-pipeline/models/best.pt
-   ```
-2. Rebuild duy nhất container `ai-service` (không cần sửa code Backend, Gateway hay Frontend vì giữ nguyên chuẩn `0: swiftlet, 1: rat, 2: snake`):
-   ```bash
-   docker compose -p swiftletcare_ai -f docker-compose.integrated.ai.yml up -d --build ai-service
-   ```
-3. Mở giao diện `http://localhost:3000` → **Giám sát chim yến** → chọn **Webcam**, **Ảnh / Video từ máy**, **Video mẫu** hoặc **RTSP** → bấm **Bắt đầu AI**.
+## 5. Cơ chế Rollback & Bảo toàn hệ thống (INT05)
+1. Model V2 mặc định đặt tại `ai-pipeline/models/best.pt`.
+2. Bản dự phòng V1 được bảo toàn tại `ai-pipeline/models/best_v1_backup.pt`.
+3. Có thể chuyển đổi tức thời giữa V2 và V1 thông qua biến môi trường `AI_MODEL_PATH=models/best_v1_backup.pt` mà không cần sửa mã nguồn.
 
 ---
 
 ## 6. Lưu ý đánh giá khách quan (Khi trình bày hội đồng)
-- Tập `test` hiện có `background_images: 0` (toàn bộ 252 ảnh nền nằm ở `train`/`val`) và `snake` có `61` ảnh test — chỉ số trên tập test phản ánh độ chính xác trên 3 loài mục tiêu rất cao, còn tỷ lệ báo giả thực tế trên camera trống nên tiếp tục kiểm chứng trực tiếp bằng video nhà yến thật / webcam.
+- Tập `test` hiện có `background_images: 0` (toàn bộ 252 ảnh nền nằm ở `train`/`val`) và `snake` có `61` ảnh test — chỉ số trên tập test phản ánh độ chính xác trên 3 loài mục tiêu rất cao, còn tỷ lệ báo giả thực tế trên camera trống được kiểm soát bổ sung ở tầng runtime bằng `EnhancedYoloDetector` (`detection_guard.py`) với 2 chế độ **Chuẩn (Standard)** và **Nghiêm ngặt (Strict)**.
