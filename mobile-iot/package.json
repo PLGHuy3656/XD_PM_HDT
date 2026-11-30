@@ -1,0 +1,20 @@
+{
+  "name": "swiftletcare-mobile-iot",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host --port 43002",
+    "build": "vite build",
+    "preview": "vite preview --host --port 43002"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.1.1",
+    "vite": "^8.3.0"
+  }
+}
