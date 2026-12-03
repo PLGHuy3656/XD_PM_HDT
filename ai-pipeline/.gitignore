@@ -22,6 +22,8 @@ outputs/snapshots/*
 data/samples/*
 !data/samples/.gitkeep
 !data/samples/README.md
+!data/samples/15s.mp4
+!data/samples/fixture_swiftlet_bidirectional.avi
 
 # train / dataset (no push dataset & train result)
 runs/
@@ -29,9 +31,10 @@ runs_NOPUSH/
 Dataset_*/
 *.zip
 
-# weights: only models/best.pt is tracked
+# weights: only models/best.pt and best_v1_backup.pt are tracked
 *.pt
 !models/best.pt
+!models/best_v1_backup.pt
 *.onnx
 *.engine
 *.torchscript
@@ -39,9 +42,11 @@ Dataset_*/
 *_openvino_model/
 *_saved_model/
 
-# video: only docs demos are tracked
+# video: only docs demos and built-in 15s demo are tracked
 *.mp4
 *.avi
 *.mov
 *.mkv
 !docs/**/*.mp4
+!data/samples/15s.mp4
+!data/samples/fixture_swiftlet_bidirectional.avi
