@@ -7,6 +7,7 @@ import EnvironmentSelect from '../../../components/ui/Select'
 import BirdStatsCards from '../../../components/features/farm-owner/swiftlets/BirdStatsCards'
 import BirdTrendChart from '../../../components/features/farm-owner/swiftlets/BirdTrendChart'
 import LiveCameraCard from '../../../components/features/farm-owner/swiftlets/LiveCameraCard'
+import AudioAttractionPanel from '../../../components/features/farm-owner/swiftlets/AudioAttractionPanel'
 import AIEventsTable from '../../../components/features/farm-owner/swiftlets/AIEventsTable'
 import { LoadingSpinner, ErrorMessage } from '../../../components/common/feedback/index.js'
 
@@ -18,6 +19,9 @@ import {
 import { useFarms } from '../../../features/farms/hooks/useFarms'
 import { formatFarmOptionLabel } from '../../../features/farms/adapters/farmAdapter.js'
 import { useCameras } from '../../../features/cameras/hooks/useCameras'
+import { useCameraAiRuntime } from '../../../features/cameras/hooks/useCameraAiRuntime.js'
+import { useFarmAiEvents } from '../../../features/cameras/hooks/useFarmAiEvents.js'
+import { mapAiEventToRow, resolveAiCameraView } from '../../../features/cameras/aiCameraState.js'
 import { USE_MOCK } from '../../../api/config.js'
 
 import './SwiftletsPage.css'
@@ -67,10 +71,35 @@ function SwiftletsPage() {
     cameras[0] ||
     FALLBACK_CAMERA
 
-  const effectiveBirdStats =
-    birdStats ||
-    (USE_MOCK
-      ? defaultMockStats
+  // INT02: one AI runtime loop for the selected camera, shared by the camera card and the stats
+  const ai = useCameraAiRuntime(!USE_MOCK && selectedCamera.id !== 'CAM-NONE' ? selectedCamera.id : null)
+  // Same resolver as the Dashboard: counts of a stopped/previous session are never shown
+  const aiView = resolveAiCameraView(USE_MOCK ? null : ai, selectedCamera.id !== 'CAM-NONE' ? selectedCamera.id : null)
+  const aiRunning = aiView.running
+  const aiCounts = aiView.counts
+
+  // INT02-F03: farm-scoped AI events, names resolved from Management data already on the page
+  const aiEvents = useFarmAiEvents(USE_MOCK ? null : selectedFarmId)
+  const eventRows = USE_MOCK
+    ? events
+    : aiEvents.events.map((e) =>
+        mapAiEventToRow(e, {
+          cameraNames: Object.fromEntries(cameras.map((c) => [c.id, `${c.code || c.id} · ${c.name}`])),
+          zoneNames: Object.fromEntries(effectiveZones.map((z) => [z.id, z.name])),
+        }),
+      )
+
+  const effectiveBirdStats = USE_MOCK
+    ? birdStats || defaultMockStats
+    : aiCounts
+      ? {
+          entries: aiCounts.entryCount,
+          exits: aiCounts.exitCount,
+          returnRate:
+            aiCounts.exitCount > 0 ? Math.round((aiCounts.entryCount / aiCounts.exitCount) * 100) : '—',
+          scope: aiView.completed ? 'video đã phân tích' : 'phiên AI hiện tại',
+          sourceMode: aiView.sourceMode,
+        }
       : {
           totalCount: '—',
           entries: '—',
@@ -79,7 +108,8 @@ function SwiftletsPage() {
           activeNests: '—',
           unavailable: true,
           noCamera: cameras.length === 0,
-        })
+          scope: 'phiên AI hiện tại',
+        }
 
   function updateCamera(nextCameraId) {
     setSelectedCameraId(nextCameraId)
@@ -117,14 +147,20 @@ function SwiftletsPage() {
             </p>
           </div>
 
-          <div className={`swiftlets-ai-status ${cameras.length === 0 || selectedCamera.status !== 'ONLINE' ? 'offline' : ''}`}>
+          <div className={`swiftlets-ai-status ${cameras.length === 0 || (!USE_MOCK && !aiRunning) || (USE_MOCK && selectedCamera.status !== 'ONLINE') ? 'offline' : ''}`}>
             <span>
               <i />
               {cameras.length === 0
                 ? 'Chưa có camera AI'
-                : selectedCamera.status === 'ONLINE'
-                  ? 'Edge AI đang hoạt động'
-                  : 'Camera ngoại tuyến'}
+                : USE_MOCK
+                  ? selectedCamera.status === 'ONLINE' ? 'Edge AI đang hoạt động' : 'Camera ngoại tuyến'
+                  : ai.sessionState === 'UNAVAILABLE'
+                    ? 'AI Service không khả dụng'
+                    : aiRunning
+                      ? `AI đang xử lý · ${aiView.source.short}`
+                      : aiView.completed
+                        ? 'AI đã xử lý xong video tải lên'
+                        : 'Camera chưa có phiên AI'}
             </span>
           </div>
         </header>
@@ -199,11 +235,13 @@ function SwiftletsPage() {
             <BirdStatsCards stats={effectiveBirdStats} />
 
             <div className="swiftlets-media-grid">
-              <LiveCameraCard camera={selectedCamera} />
+              <LiveCameraCard camera={selectedCamera} ai={USE_MOCK ? null : ai} />
               <BirdTrendChart data={USE_MOCK ? defaultMockTrend : []} />
             </div>
 
-            <AIEventsTable events={events} />
+            <AudioAttractionPanel />
+
+            <AIEventsTable events={eventRows} state={USE_MOCK ? 'OK' : aiEvents.state} />
           </>
         )}
       </div>
