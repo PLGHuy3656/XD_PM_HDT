@@ -230,6 +230,8 @@ class AIEvent(CanonicalModel):
     confidence: float = Field(..., ge=0.0, le=1.0)
     bbox: BoundingBox
     snapshot: Optional[str] = None
+    # INT05-B (optional, backward compatible): provenance mode of the frame source (e.g. SAMPLE_15S, DEMO_VIDEO)
+    sourceMode: Optional[str] = None
 
     @field_validator("eventId", "cameraId")
     @classmethod
@@ -271,6 +273,10 @@ class CameraRuntimeStatus(CanonicalModel):
     updatedAt: str
     errorCode: Optional[str] = None
     errorMessage: Optional[str] = None
+    # INT02 (optional, backward compatible): where frames come from
+    # CONFIGURED | DEMO_VIDEO | LOCAL_CAMERA | LAN_CAMERA
+    sourceMode: Optional[str] = None
+    sessionEnded: Optional[str] = None  # INT02: 'COMPLETED' when an uploaded video was fully processed
 
     @field_validator("cameraId", "modelVersion", "trackerType")
     @classmethod
