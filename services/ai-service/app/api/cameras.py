@@ -56,10 +56,31 @@ class CameraStartRequest(CanonicalModel):
     summary="List registered AI cameras and their current runtime status",
 )
 def list_cameras(
+    farm_id: Optional[str] = Query(
+        default=None,
+        description="Optional farm identifier filter (matches camera metadata farmId)",
+    ),
+    farmId: Optional[str] = Query(
+        default=None,
+        description="Optional camelCase alias for farm_id filter",
+    ),
     runtime_manager: AIRuntimeManager = Depends(get_runtime_manager),
     state_store: InMemoryAIRuntimeStateStore = Depends(get_state_store),
 ) -> List[CameraRuntimeStatus]:
-    """Return runtime status for all cameras registered in AIRuntimeManager / runtime state."""
+    """Return runtime status for registered cameras, optionally filtered by farmId.
+
+    Note: This endpoint performs query filtering based on camera metadata (pipeline config
+    and CameraMetadataResolver). Tenant authorization / RBAC is enforced at the API Gateway.
+    """
+    norm_snake = (farm_id or "").strip() or None
+    norm_camel = (farmId or "").strip() or None
+    if norm_snake and norm_camel and norm_snake != norm_camel:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Ambiguous or conflicting farm_id and farmId query parameters",
+        )
+    target_farm_id = norm_snake or norm_camel
+
     statuses_by_id = {s.cameraId: s for s in state_store.list_camera_statuses()}
     for cam_id in runtime_manager.list_camera_ids():
         if cam_id not in statuses_by_id:
@@ -67,7 +88,35 @@ def list_cameras(
             if pipeline is not None:
                 state_store.record_status(pipeline.status)
                 statuses_by_id[cam_id] = pipeline.status
-    return [statuses_by_id[k] for k in sorted(statuses_by_id.keys())]
+
+    results: List[CameraRuntimeStatus] = []
+    for cam_id in sorted(statuses_by_id.keys()):
+        cam_status = statuses_by_id[cam_id]
+        eff_farm_id = cam_status.farmId
+        eff_zone_id = cam_status.zoneId
+
+        if not eff_farm_id or not eff_zone_id:
+            pipeline = runtime_manager.get_pipeline(cam_id)
+            if pipeline is not None and getattr(pipeline, "camera_config", None) is not None:
+                eff_farm_id = eff_farm_id or pipeline.camera_config.farm_id
+                eff_zone_id = eff_zone_id or pipeline.camera_config.zone_id
+
+        if not eff_farm_id or not eff_zone_id:
+            resolved_farm, resolved_zone = default_camera_metadata_resolver.resolve(cam_id)
+            eff_farm_id = eff_farm_id or resolved_farm
+            eff_zone_id = eff_zone_id or resolved_zone
+
+        if eff_farm_id != cam_status.farmId or eff_zone_id != cam_status.zoneId:
+            cam_status = cam_status.model_copy(
+                update={"farmId": eff_farm_id, "zoneId": eff_zone_id}
+            )
+
+        if target_farm_id is not None and eff_farm_id != target_farm_id:
+            continue
+
+        results.append(cam_status)
+
+    return results
 
 
 @router.get(

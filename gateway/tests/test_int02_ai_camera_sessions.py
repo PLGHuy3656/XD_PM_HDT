@@ -78,6 +78,15 @@ def env(monkeypatch):
                     {"eventId": "E-A", "eventType": "PREDATOR_DETECTED", "cameraId": "CAM-01", "farmId": FARM_A, "class": "rat", "confidence": 0.8},
                     {"eventId": "E-B", "eventType": "PREDATOR_DETECTED", "cameraId": "CAM-02", "farmId": FARM_B, "class": "snake", "confidence": 0.7},
                 ])
+            if url.split("?")[0].rstrip("/").endswith("/api/v1/ai/cameras"):
+                cams = [
+                    {"cameraId": "CAM-01", "farmId": FARM_A, "zoneId": "ZONE-A1", "status": "ONLINE"},
+                    {"cameraId": "CAM-02", "farmId": FARM_B, "zoneId": "ZONE-B1", "status": "ONLINE"},
+                ]
+                q = request.url.params.get("farm_id") or request.url.params.get("farmId")
+                if q:
+                    cams = [c for c in cams if c["farmId"] == q]
+                return httpx.Response(200, json=cams)
             return httpx.Response(200, json={"cameraId": url.split("/cameras/")[-1].split("/")[0], "status": "STARTING"})
         return httpx.Response(599, json={"detail": "unexpected upstream"})
 
@@ -254,4 +263,42 @@ def test_int05_sample_15s_session_frame_jpeg_and_filter_rbac(env):
     assert s["ai_calls"][-1]["key"] == AI_KEY
     assert c.post("/api/v1/ai/cameras/CAM-01/filter", json={"strict": True}, headers=_h(OWNER_B, "FARM_OWNER")).status_code == 403
     assert c.post("/api/v1/ai/cameras/CAM-01/filter", json={"strict": "yes"}, headers=_h(OWNER_A, "FARM_OWNER")).status_code == 422
+
+
+def test_list_cameras_tenant_authorization_and_query_forwarding(env):
+    """Distinguish Gateway tenant auth (H3 fail-closed for non-admins) from AI Service farmId filtering."""
+    c, s = env
+
+    # Unauthenticated rejected with 401
+    assert c.get("/api/v1/ai/cameras").status_code == 401
+    assert c.get(f"/api/v1/ai/cameras?farmId={FARM_A}").status_code == 401
+
+    # Non-admin roles (Owner A, Owner B, Technician) fail closed with 403 on listing (0 cross-tenant leakage)
+    for uid, role in ((OWNER_A, "FARM_OWNER"), (OWNER_B, "FARM_OWNER"), (TECH_A, "TECHNICIAN")):
+        h = _h(uid, role)
+        assert c.get("/api/v1/ai/cameras", headers=h).status_code == 403
+        assert c.get(f"/api/v1/ai/cameras?farmId={FARM_A}", headers=h).status_code == 403
+        assert c.get(f"/api/v1/ai/cameras?farm_id={FARM_B}", headers=h).status_code == 403
+        assert c.get("/api/v1/ai/cameras?farmId=FARM-NONEXISTENT", headers=h).status_code == 403
+    assert s["ai_calls"] == []
+
+    # Conflicting farm_id and farmId rejected with 400 before forwarding
+    r_conf = c.get(f"/api/v1/ai/cameras?farm_id={FARM_A}&farmId={FARM_B}", headers=_h(ADMIN, "ADMIN"))
+    assert r_conf.status_code == 400
+    assert s["ai_calls"] == []
+
+    # Admin can query with valid farmId, non-existent farmId, or missing param
+    r_fa = c.get(f"/api/v1/ai/cameras?farmId={FARM_A}", headers=_h(ADMIN, "ADMIN"))
+    assert r_fa.status_code == 200
+    assert [cam["cameraId"] for cam in r_fa.json()] == ["CAM-01"]
+    assert f"farm_id={FARM_A}" in s["ai_calls"][-1]["url"]
+
+    r_nf = c.get("/api/v1/ai/cameras?farmId=FARM-NONEXISTENT", headers=_h(ADMIN, "ADMIN"))
+    assert r_nf.status_code == 200
+    assert r_nf.json() == []
+
+    r_all = c.get("/api/v1/ai/cameras", headers=_h(ADMIN, "ADMIN"))
+    assert r_all.status_code == 200
+    assert [cam["cameraId"] for cam in r_all.json()] == ["CAM-01", "CAM-02"]
+
 
