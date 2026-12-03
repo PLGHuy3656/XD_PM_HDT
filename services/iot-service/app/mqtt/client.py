@@ -1,4 +1,5 @@
 import logging
+import ssl
 from typing import Protocol
 
 import paho.mqtt.client as mqtt
@@ -158,6 +159,16 @@ class MQTTManager:
                     settings.mqtt_username,
                     settings.mqtt_password,
                 )
+
+            if settings.mqtt_tls_enabled:
+                # INT05-D Security Invariant: Mandatory certificate verification (CERT_REQUIRED).
+                # tls_insecure_set(True) or CERT_NONE is strictly forbidden.
+                self.client.tls_set(
+                    ca_certs=settings.mqtt_tls_ca_certs or None,
+                    cert_reqs=ssl.CERT_REQUIRED,
+                    tls_version=ssl.PROTOCOL_TLS_CLIENT,
+                )
+                self.client.tls_insecure_set(False)
 
             self.client.on_connect = self.on_connect
             self.client.on_disconnect = self.on_disconnect

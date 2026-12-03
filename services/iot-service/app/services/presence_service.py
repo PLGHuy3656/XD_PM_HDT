@@ -220,6 +220,38 @@ class DevicePresenceService:
 
         return stale_devices
 
+    def recover_presence_on_startup(
+        self,
+        now: datetime | None = None,
+        timeout_seconds: int | None = None,
+    ) -> list[DevicePresence]:
+        """Safe restart recovery: never assumes persisted ONLINE devices are still live.
+
+        Any persisted ONLINE device whose last heartbeat/seen timestamp is missing or
+        exceeds `timeout_seconds` is conservatively transitioned to STALE.
+        Explicit OFFLINE records remain OFFLINE.
+        """
+        current_time = now or datetime.now(timezone.utc)
+        timeout = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else self.stale_timeout_seconds
+        )
+        recovered_stale: list[DevicePresence] = []
+        for presence in self.repository.list_all():
+            if presence.status != "ONLINE":
+                continue
+            ref_time = presence.last_heartbeat_at or presence.last_seen
+            if ref_time is None or (current_time - ref_time).total_seconds() > timeout:
+                stale_presence = presence.model_copy(update={"status": "STALE"})
+                self.repository.save(stale_presence)
+                recovered_stale.append(stale_presence)
+                logger.info(
+                    "[PRESENCE RECOVERY] Device '%s' marked STALE on startup (conservative recovery)",
+                    presence.device_id,
+                )
+        return recovered_stale
+
     def list_all(self) -> list[DevicePresence]:
         """Returns all tracked device presence records."""
         return self.repository.list_all()

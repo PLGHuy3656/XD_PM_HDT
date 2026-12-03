@@ -13,6 +13,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application source
 COPY app ./app
+COPY database ./database
 COPY .env.example ./.env.example
 
 ENV PYTHONUNBUFFERED=1 \
