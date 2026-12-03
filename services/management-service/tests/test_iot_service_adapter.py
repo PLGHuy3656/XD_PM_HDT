@@ -469,4 +469,45 @@ def test_device_repository_stale_presence_maps_to_offline_and_presence_status():
         assert single["presence_status"] == "OFFLINE"
 
 
+def test_device_repository_handles_missing_presence_info_without_attribute_error():
+    """Regression: list_devices() and get_device_by_id() must not raise AttributeError when presence_info is None."""
+    adapter = IoTServiceAdapter(
+        base_url="http://127.0.0.1:8002",
+        http_get=lambda url, timeout: (503, None),
+    )
+    dev_repo = DeviceRepository(iot_adapter=adapter)
+
+    fake_row = (
+        "uuid-dev-missing",
+        "ESP32-NO-PRESENCE",
+        "Controller Missing Presence",
+        "CONTROLLER",
+        "uuid-farm-1",
+        "uuid-zone-1",
+        "Zone A",
+        "192.168.10.99",
+        "v1.0.0",
+        True,
+        datetime(2026, 11, 1, 8, 0, 0, tzinfo=timezone.utc),
+    )
+
+    mock_conn = MagicMock()
+    mock_cur = MagicMock()
+    mock_conn.__enter__.return_value = mock_conn
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+
+    with patch("app.repositories.device_repository.get_connection", return_value=mock_conn):
+        mock_cur.fetchall.return_value = [fake_row]
+        devices = dev_repo.list_devices()
+        assert len(devices) == 1
+        assert devices[0]["health_metadata"]["ip"] == "192.168.10.99"
+        assert devices[0]["health_metadata"]["uptime"] is None
+
+        mock_cur.fetchone.return_value = fake_row
+        single = dev_repo.get_device_by_id("uuid-dev-missing")
+        assert single is not None
+        assert single["health_metadata"]["ip"] == "192.168.10.99"
+        assert single["health_metadata"]["uptime"] is None
+
+
 
