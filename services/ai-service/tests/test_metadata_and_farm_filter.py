@@ -128,3 +128,65 @@ def test_list_cameras_farm_id_filter_and_diagnostic_fields(tmp_path: Path):
         f2_resp = client.get("/api/v1/ai/cameras", params={"farmId": "FARM-02"})
         assert f2_resp.status_code == 200
         assert [c["cameraId"] for c in f2_resp.json()] == ["CAM-F2"]
+
+
+def test_list_cameras_farm_filter_edge_cases_and_no_cross_tenant_leakage(tmp_path: Path):
+    """Verify non-existent farmId, unresolved cameras, conflicting params, and internal unfiltered access."""
+    manager = AIRuntimeManager(
+        detector=CallableDetector(lambda img: [], names={0: "swiftlet"}),
+        snapshot_store=SnapshotStore(tmp_path / "snapshots"),
+    )
+    manager.register_camera(
+        RuntimeCameraConfig(
+            camera_id="CAM-A",
+            source=ListFrameSource("CAM-A", [], fps=10.0),
+            farm_id="FARM-A",
+            zone_id="ZONE-A",
+        )
+    )
+    manager.register_camera(
+        RuntimeCameraConfig(
+            camera_id="CAM-B",
+            source=ListFrameSource("CAM-B", [], fps=10.0),
+            farm_id="FARM-B",
+            zone_id="ZONE-B",
+        )
+    )
+    manager.register_camera(
+        RuntimeCameraConfig(
+            camera_id="CAM-UNRESOLVED",
+            source=ListFrameSource("CAM-UNRESOLVED", [], fps=10.0),
+        )
+    )
+
+    app = create_app(
+        runtime_manager=manager,
+        snapshot_dir=tmp_path / "snapshots",
+        load_configured_cameras=False,
+    )
+    with TestClient(app) as client:
+        # Internal service / missing param returns all registered cameras
+        all_resp = client.get("/api/v1/ai/cameras")
+        assert all_resp.status_code == 200
+        assert [c["cameraId"] for c in all_resp.json()] == ["CAM-A", "CAM-B", "CAM-UNRESOLVED"]
+
+        # Valid farmId returns only cameras of that farm; unresolved & other-farm cameras excluded
+        fa_resp = client.get("/api/v1/ai/cameras", params={"farmId": "FARM-A"})
+        assert fa_resp.status_code == 200
+        assert [c["cameraId"] for c in fa_resp.json()] == ["CAM-A"]
+
+        # Non-existent farmId returns empty list (no leakage)
+        nf_resp = client.get("/api/v1/ai/cameras", params={"farmId": "FARM-DOES-NOT-EXIST"})
+        assert nf_resp.status_code == 200
+        assert nf_resp.json() == []
+
+        # Identical farm_id and farmId succeeds
+        same_resp = client.get("/api/v1/ai/cameras", params={"farm_id": "FARM-B", "farmId": "FARM-B"})
+        assert same_resp.status_code == 200
+        assert [c["cameraId"] for c in same_resp.json()] == ["CAM-B"]
+
+        # Conflicting farm_id and farmId rejected with 400
+        conflict_resp = client.get("/api/v1/ai/cameras", params={"farm_id": "FARM-A", "farmId": "FARM-B"})
+        assert conflict_resp.status_code == 400
+        assert "conflicting" in conflict_resp.json()["detail"].lower()
+

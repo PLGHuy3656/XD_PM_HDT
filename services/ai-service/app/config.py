@@ -237,6 +237,10 @@ class Settings(BaseSettings):
         default=60.0,
         validation_alias=AliasChoices("ai_metadata_cache_ttl_seconds", "AI_METADATA_CACHE_TTL_SECONDS"),
     )
+    ai_camera_metadata_json: str = Field(
+        default="",
+        validation_alias=AliasChoices("ai_camera_metadata_json", "AI_CAMERA_METADATA_JSON"),
+    )
 
     # INT02 interactive camera sessions (Gateway-authorised). The demo video is a SERVER-SIDE
     # file; clients can never choose a path or URL.
