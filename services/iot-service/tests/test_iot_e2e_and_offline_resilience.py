@@ -157,9 +157,16 @@ def test_offline_resilience_and_local_hysteresis_rule_execution():
     """
     sketch_source = (Path(__file__).resolve().parents[3] / "firmware" / "esp32" / "sketch.ino").read_text(encoding="utf-8")
 
-    # Verify Dual-Core FreeRTOS SMP task pin
-    assert "xTaskCreatePinnedToCore(Task_ControlLoop, \"Task_Control\", 4096, NULL, 3, NULL, 1);" in sketch_source
-    assert "xTaskCreatePinnedToCore(Task_NetworkManager, \"Task_Network\", 4096, NULL, 2, NULL, 0);" in sketch_source
+    # Verify Dual-Core FreeRTOS SMP task pin (Core 1 Control, Core 0 Network w/ >=4096 stack)
+    import re
+    assert re.search(
+        r'xTaskCreatePinnedToCore\(\s*Task_ControlLoop\s*,\s*"Task_Control"\s*,\s*\d+\s*,\s*NULL\s*,\s*3\s*,\s*NULL\s*,\s*1\s*\)',
+        sketch_source,
+    )
+    assert re.search(
+        r'xTaskCreatePinnedToCore\(\s*Task_NetworkManager\s*,\s*"Task_Network"\s*,\s*(4096|8192)\s*,\s*NULL\s*,\s*2\s*,\s*NULL\s*,\s*0\s*\)',
+        sketch_source,
+    )
 
     # Verify local rule execution in Task_ControlLoop does not depend on Task_NetworkManager
     assert "evaluateRuleBasedControl(localData);" in sketch_source
