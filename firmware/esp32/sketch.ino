@@ -281,14 +281,22 @@ void startWiFiManager() {
   wm.addParameter(&p_sep2);
   wm.addParameter(&p_device_id);
 
-  // Tên AP Captive Portal — user nhìn thấy khi scan WiFi
-  Serial.println("[WiFiManager] Starting autoConnect (AP: SwiftletCare_Config)...");
-  bool ok = wm.autoConnect("SwiftletCare_Config");
+  // Tên AP Captive Portal (có mật khẩu provisioning tối thiểu 8 ký tự, tránh mở AP trống)
+  // NOTE: Port 8883 trên WiFiClient thường KHÔNG phải MQTT TLS; chỉ bật TLS khi dùng WiFiClientSecure + CA cert.
+  const char* apPass = "Swiftlet#2026";
+  Serial.println("[WiFiManager] Starting autoConnect (AP: SwiftletCare_Config, WPA2 protected)...");
+  bool ok = wm.autoConnect("SwiftletCare_Config", apPass);
 
   if (!ok) {
-    Serial.println("[WiFiManager] Portal timeout — restarting!");
-    delay(1000);
-    ESP.restart();
+    // FR-CTRL-05 / NFR-REL-01: KHÔNG gọi ESP.restart() khi portal timeout để tránh restart loop
+    // làm gián đoạn local AUTO control khi mất Wi-Fi/Cloud.
+    Serial.println("[WiFiManager] Portal timeout — continuing in OFFLINE LOCAL AUTO mode (no restart loop).");
+    return;
+  }
+
+  int parsedPort = atoi(p_mqtt_port.getValue());
+  if (parsedPort == 8883) {
+    Serial.println("[SECURITY WARNING] Port 8883 configured on plain WiFiClient: NOT TLS until WiFiClientSecure + CA cert is enabled.");
   }
 
   // Lưu custom params mà user đã nhập vào NVS
