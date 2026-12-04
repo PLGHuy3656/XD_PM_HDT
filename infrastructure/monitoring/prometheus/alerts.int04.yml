@@ -1,0 +1,38 @@
+groups:
+  - name: swiftletcare_int04_alerts
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "SwiftletCare service {{ $labels.service }} is DOWN"
+          description: "Prometheus target {{ $labels.instance }} ({{ $labels.service }}) has been unreachable for more than 1 minute."
+
+      - alert: HighHttp5xxErrorRate
+        expr: sum by (service) (rate(http_requests_total{status=~"5.."}[5m])) > 0.05
+        for: 2m
+        labels:
+          severity: high
+        annotations:
+          summary: "High HTTP 5xx error rate on {{ $labels.service }}"
+          description: "Service {{ $labels.service }} is returning >5% 5xx responses over the last 5 minutes."
+
+      - alert: HighP95Latency
+        expr: histogram_quantile(0.95, sum by (le, service) (rate(http_request_duration_seconds_bucket[5m]))) > 2.0
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High P95 latency on {{ $labels.service }}"
+          description: "P95 request latency on {{ $labels.service }} exceeded 2 seconds for 3 minutes."
+
+      - alert: AnalyticsIngestErrors
+        expr: sum by (stream) (increase(analytics_ingest_requests_total{status="error"}[5m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Analytics ETL ingest errors on stream {{ $labels.stream }}"
+          description: "Analytics internal ingestion endpoint recorded errors on stream {{ $labels.stream }} in the last 5 minutes."

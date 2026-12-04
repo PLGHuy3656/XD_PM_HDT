@@ -137,9 +137,22 @@ def get_analytics_counts_snapshot(
     """
     _require_camera_control_auth(x_internal_service_key=x_internal_service_key)
 
+    from app.repositories.camera_session_repository import is_demo_source_mode
+
     statuses_by_id = {s.cameraId: s for s in state_store.list_camera_statuses()}
-    all_camera_ids = sorted(set(statuses_by_id.keys()) | set(runtime_manager.list_camera_ids()))
     allow_demo = bool(includeDemo or settings.ai_analytics_include_demo_counts)
+    persisted_cam_ids: list[str] = []
+    count_repo = getattr(state_store, "_count_repository", None)
+    if count_repo is not None and hasattr(count_repo, "list_camera_ids"):
+        try:
+            persisted_cam_ids = count_repo.list_camera_ids(include_demo=allow_demo)
+        except Exception:
+            persisted_cam_ids = []
+    all_camera_ids = sorted(
+        set(statuses_by_id.keys())
+        | set(runtime_manager.list_camera_ids())
+        | set(persisted_cam_ids)
+    )
 
     items = []
     for cam_id in all_camera_ids:
@@ -150,7 +163,7 @@ def get_analytics_counts_snapshot(
             if pipeline is not None
             else (cam_status.sourceMode if cam_status is not None else None)
         )
-        if not allow_demo and source_mode in ("DEMO_VIDEO", "SAMPLE_15S"):
+        if not allow_demo and is_demo_source_mode(source_mode):
             continue
 
         is_healthy = True
@@ -164,7 +177,7 @@ def get_analytics_counts_snapshot(
             fallback_farm = fallback_farm or meta_farm
             fallback_zone = fallback_zone or meta_zone
 
-        history = state_store.get_count_history(cam_id, limit=limit)
+        history = state_store.get_count_history(cam_id, limit=limit, include_demo=allow_demo)
         for cu in history:
             if cu.deltaEntry == 0 and cu.deltaExit == 0:
                 continue

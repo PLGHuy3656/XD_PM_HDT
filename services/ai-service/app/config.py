@@ -138,10 +138,51 @@ class Settings(BaseSettings):
     service_host: str = "127.0.0.1"
     service_port: int = 8003
 
-    # PostgreSQL Durable Persistence Configuration (CP8.2 — ai_db)
+    # PostgreSQL Durable Persistence Configuration (CP8.2 / INT04 — ai_db)
     ai_database_url: str = Field(
         default="",
+        repr=False,
         validation_alias=AliasChoices("ai_database_url", "AI_DATABASE_URL"),
+    )
+    ai_db_pool_min_size: int = Field(
+        default=1,
+        ge=1,
+        le=32,
+        validation_alias=AliasChoices("ai_db_pool_min_size", "AI_DB_POOL_MIN_SIZE"),
+    )
+    ai_db_pool_max_size: int = Field(
+        default=8,
+        ge=1,
+        le=64,
+        validation_alias=AliasChoices("ai_db_pool_max_size", "AI_DB_POOL_MAX_SIZE"),
+    )
+    ai_auto_migrate: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("ai_auto_migrate", "AI_AUTO_MIGRATE", "AI_AUTO_APPLY_MIGRATIONS"),
+    )
+    ai_count_retention_days: int = Field(
+        default=60,
+        ge=1,
+        validation_alias=AliasChoices("ai_count_retention_days", "AI_COUNT_RETENTION_DAYS"),
+    )
+    ai_event_retention_days: int = Field(
+        default=180,
+        ge=1,
+        validation_alias=AliasChoices("ai_event_retention_days", "AI_EVENT_RETENTION_DAYS"),
+    )
+    ai_session_retention_days: int = Field(
+        default=90,
+        ge=1,
+        validation_alias=AliasChoices("ai_session_retention_days", "AI_SESSION_RETENTION_DAYS"),
+    )
+    ai_demo_retention_days: int = Field(
+        default=7,
+        ge=1,
+        validation_alias=AliasChoices("ai_demo_retention_days", "AI_DEMO_RETENTION_DAYS"),
+    )
+    ai_retention_cleanup_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("ai_retention_cleanup_enabled", "AI_RETENTION_CLEANUP_ENABLED"),
     )
 
     # Redis Runtime State & Fast Cache Configuration (CP8.4)
