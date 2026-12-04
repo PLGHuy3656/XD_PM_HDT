@@ -1,7 +1,7 @@
 """INT03-R1 / INT05: apply additive, idempotent migrations at startup.
 
-Only files listed in ADDITIVE_MIGRATIONS are applied. Each one uses CREATE ... IF NOT EXISTS only,
-so running it against an existing database never drops or rewrites data. A PostgreSQL advisory lock
+Only files listed in ADDITIVE_MIGRATIONS are applied. They use guarded schema additions,
+so existing columns and tables are preserved. A PostgreSQL advisory lock
 prevents two replicas from applying the same file concurrently.
 """
 import logging
@@ -13,7 +13,10 @@ from app.database import get_connection
 logger = logging.getLogger(__name__)
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "database" / "migrations"
-ADDITIVE_MIGRATIONS = ("005_add_event_outbox_and_inspection_requests.sql",)
+ADDITIVE_MIGRATIONS = (
+    "003_add_farm_approval.sql",
+    "005_add_event_outbox_and_inspection_requests.sql",
+)
 _ADVISORY_LOCK_KEY = 0x5C4E_0005
 
 

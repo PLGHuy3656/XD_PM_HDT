@@ -2,9 +2,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from app import business_events
 from app.controllers.technician_controller import technician_controller
 from app.core.dependencies import get_current_user, require_admin, require_roles
 from app.repositories.farm_repository import farm_repository
+from app.repositories.inspection_repository import inspection_repository
 from app.repositories.user_repository import user_repository
 from app.schemas.technician import (
     AssignedFarmResponse,
@@ -173,11 +175,12 @@ def assign_technician(
             status_code=status.HTTP_409_CONFLICT,
             detail="Farm must be approved by Admin before assigning technicians",
         )
-    return technician_controller.assign_technician(
-        str(technician_id),
-        str(farm_id),
-        is_primary,
-    )
+    technician, farm_id_str = str(technician_id), str(farm_id)
+    was_active = user_repository.is_farm_assigned_to_technician(technician, farm_id_str)
+    result = technician_controller.assign_technician(technician, farm_id_str, is_primary)
+    if not was_active:
+        business_events.technician_assignment(farm_id_str, technician, True, str(current_user["id"]))
+    return result
 
 
 @router.delete(
@@ -189,7 +192,8 @@ def unassign_technician(
     farm_id: UUID,
     current_user: dict = Depends(require_admin),
 ):
-    return technician_controller.unassign_technician(
-        str(technician_id),
-        str(farm_id),
-    )
+    technician, farm_id_str, actor = str(technician_id), str(farm_id), str(current_user["id"])
+    result = technician_controller.unassign_technician(technician, farm_id_str)
+    business_events.technician_assignment(farm_id_str, technician, False, actor)
+    inspection_repository.requeue_for_unassigned_technician(farm_id_str, technician, actor)
+    return result
