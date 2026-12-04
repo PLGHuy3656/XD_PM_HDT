@@ -82,7 +82,7 @@ def test_api_list_is_farm_filtered_paginated_and_requires_auth(env):
     assert client.get("/api/v1/alerts", params={"farmId": FARM_A, "status": "RESOLVED"}, headers=H).json()["items"] == []
     assert client.get("/api/v1/alerts", params={"farmId": FARM_A}).status_code == 401
     meta = client.get(f"/api/v1/alerts/{a['id']}/metadata", headers=H).json()
-    assert meta == {"alertId": a["id"], "farmId": FARM_A, "status": "OPEN", "severity": "WARNING",
+    assert meta == {"alertId": a["id"], "farmId": FARM_A, "status": "OPEN", "severity": "HIGH",
                     "eventType": "iot.device.offline", "deviceId": "SWC-DEMO-NODE-001", "cameraId": None}
     assert client.get(f"/api/v1/alerts/{uuid.uuid4()}", headers=H).status_code == 404
     assert client.get("/api/v1/alerts/not-a-uuid/metadata", headers=H).status_code == 404
@@ -108,3 +108,14 @@ def test_open_can_resolve_directly(env):
     alerts, client = env
     a = alerts.upsert_alert_from_event(_event("device.sensor.timeout"), "Sensor", "timeout")
     assert client.post(f"/api/v1/alerts/{a['id']}/resolve", json={}, headers=H).json()["status"] == "RESOLVED"
+
+
+def test_severity_scale_matches_analytics_and_web_filters(env):
+    alerts, _ = env
+    sev = alerts.alert_severity
+    assert sev("ai.predator.detected", {}) == "CRITICAL"
+    assert sev("iot.command.failed", {}) == "HIGH" and sev("iot.device.offline", {}) == "HIGH"
+    assert sev("iot.environment.high_temperature.started", {}) == "MEDIUM"
+    assert sev("x", {"severity": "WARNING"}) == "MEDIUM" and sev("x", {"severity": "INFO"}) == "LOW"
+    a = alerts.upsert_alert_from_event(_event("ai.predator.detected", confidence=0.873, value=1), "P", "owl")
+    assert a["confidence"] == 87.3 and a["deviceName"] == "SWC-DEMO-NODE-001"
