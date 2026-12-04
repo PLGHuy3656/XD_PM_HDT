@@ -423,14 +423,12 @@ def test_notification_alert_id_only_query_blocked_for_non_admin(repro_test_env):
 @pytest.mark.parametrize(
     "path",
     [
-        "/api/v1/notifications/read-all",
-        "/api/v1/notifications/NOTIF-001/read",
         "/api/v1/alerts/ALERT-001",
         "/api/v1/alerts/ALERT-001/resolve",
     ],
 )
-def test_locked_notification_endpoints_fail_closed(repro_test_env, path):
-    """Notification mutations and alert detail without resolvers are locked (403)."""
+def test_locked_alert_endpoints_fail_closed(repro_test_env, path):
+    """Alert resolution and detail without resolvers remain locked (403)."""
     client = repro_test_env["client"]
     token_a = make_jwt_token(user_id=OWNER_A_ID, roles=["FARM_OWNER"])
     headers = {"Authorization": f"Bearer {token_a}"}

@@ -29,8 +29,10 @@ def env():
         if str(settings.notification_service_url) in url:
             calls.append({"url": url, "method": request.method, "auth_sub": uid})
             # Simulate Notification Service ownership: only Owner A owns NOTIF_A
-            if url.endswith(f"/api/notifications/{NOTIF_A}/read"):
-                return httpx.Response(200 if uid == OWNER_A else 404, json={"status": "read"} if uid == OWNER_A else {"detail": "Notification not found"})
+            if request.method == "POST" and request.url.path.endswith("/read"):
+                if request.url.path.endswith(f"/{NOTIF_A}/read") and uid == OWNER_A:
+                    return httpx.Response(200, json={"status": "read"})
+                return httpx.Response(404, json={"detail": "Notification not found"})
             if url.endswith("/api/notifications/read-all"):
                 return httpx.Response(200, json={"updated_count": 1})
             if "/api/notifications" in url:
@@ -90,3 +92,27 @@ def test_read_all_forwarded_and_requires_auth(env):
     assert c.post("/api/v1/notifications/read-all", headers=_h(OWNER_A), json={"user_id": OWNER_B}).status_code == 200
     assert calls[-1]["url"].endswith("/api/notifications/read-all") and calls[-1]["auth_sub"] == OWNER_A
     assert c.post("/api/v1/notifications/read-all").status_code == 401
+
+
+def test_read_requires_auth_and_unknown_notification_is_404(env):
+    client, calls = env
+    unknown_id = "99999999-9999-4999-8999-999999999999"
+    assert client.post(f"/api/v1/notifications/{NOTIF_A}/read").status_code == 401
+    assert calls == []
+    response = client.post(f"/api/v1/notifications/{unknown_id}/read", headers=_h(OWNER_A))
+    assert response.status_code == 404
+    assert calls[-1]["auth_sub"] == OWNER_A
+
+
+def test_read_all_fails_closed_when_notification_is_unavailable():
+    app = create_gateway_app()
+
+    async def handler(request):
+        if "/api/auth/me" in request.url.path:
+            return httpx.Response(200, json={"id": OWNER_A, "roles": ["FARM_OWNER"], "status": "ACTIVE"})
+        raise httpx.ConnectError("Notification unavailable", request=request)
+
+    app.state.http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    with TestClient(app) as client:
+        response = client.post("/api/v1/notifications/read-all", headers=_h(OWNER_A))
+    assert response.status_code == 503
