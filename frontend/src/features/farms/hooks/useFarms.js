@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { farmsApi } from '../../../api/modules/farmsApi.js'
 import { USE_MOCK } from '../../../api/config.js'
-import { useAuth } from '../../../context/AuthContext.jsx'
+import { useAuth } from '../../../context/AuthContext.js'
 import { getMockFarms, normalizeFarm, normalizeZone } from '../adapters/farmAdapter.js'
 import { getActiveFarm, setActiveFarm } from '../activeFarmStore.js'
 

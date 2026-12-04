@@ -5,7 +5,7 @@ import { devicesApi } from '../../../api/modules/devicesApi.js'
 import { alertsApi } from '../../../api/modules/alertsApi.js'
 import { USE_MOCK } from '../../../api/config.js'
 import { useRevalidateOnFocus } from '../../../api/serviceStatus.js'
-import { useAuth } from '../../../context/AuthContext.jsx'
+import { useAuth } from '../../../context/AuthContext.js'
 import {
   getMockTechDashboard,
   getMockTechFarms,
