@@ -484,6 +484,36 @@ async def proxy_technician_farm_device_detail(
     )
 
 
+@router.api_route(
+    "/api/technicians/me/installations",
+    methods=["GET", "POST"],
+    tags=["Management - Technicians"],
+    summary="List or create technician device installation workflows (PR #36 / INT05)",
+)
+@router.api_route(
+    "/api/technicians/me/installations/{subpath:path}",
+    methods=["GET", "POST", "PUT", "PATCH"],
+    tags=["Management - Technicians"],
+    summary="Manage technician device installation workflow steps (PR #36 / INT05)",
+)
+async def proxy_technician_installations(
+    request: Request,
+    subpath: str = "",
+    current_user: Dict[str, Any] = Depends(require_roles("TECHNICIAN")),
+) -> Response:
+    """Proxy Technician Installation workflow endpoints to Management Service (TECHNICIAN role only)."""
+    clean_sub = subpath.strip("/")
+    check_path = f"me/installations/{clean_sub}" if clean_sub else "me/installations"
+    _check_path_security(request, check_path)
+    upstream = f"/api/technicians/me/installations/{clean_sub}" if clean_sub else "/api/technicians/me/installations"
+    return await proxy_handler.forward(
+        request=request,
+        upstream_base_url=settings.management_service_url,
+        upstream_path=upstream,
+        timeout=settings.management_timeout_seconds,
+    )
+
+
 # --- C. Farm & Device Endpoints (Management Service) ---
 
 @router.get(
