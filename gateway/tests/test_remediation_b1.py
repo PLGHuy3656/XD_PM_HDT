@@ -402,12 +402,25 @@ def test_iot_command_status_admin_allowed(b1_test_env):
     assert req.url.path == "/api/iot/commands/cmd-001"
 
 
-def test_iot_command_status_non_admin_denied(b1_test_env):
-    """Non-admin callers cannot query /api/iot/commands/{id} (fail-closed pending resolver)."""
+def test_iot_command_status_authorized_via_command_device(b1_test_env):
+    """INT05-R3: /api/iot/commands/{id} is resolved command -> deviceId -> Management device access.
+
+    cmd-001 belongs to NODE_A1 (Farm A). Unknown and other-tenant command ids return the same 403.
+    """
     client = b1_test_env["client"]
-    token_owner = make_jwt_token(user_id=OWNER_A_ID, roles=["FARM_OWNER"])
-    resp = client.get("/api/iot/commands/cmd-001", headers={"Authorization": f"Bearer {token_owner}"})
-    assert resp.status_code == 403
+
+    def get(uid, roles, cmd="cmd-001"):
+        return client.get(f"/api/iot/commands/{cmd}",
+                          headers={"Authorization": f"Bearer {make_jwt_token(user_id=uid, roles=roles)}"})
+
+    assert get(OWNER_A_ID, ["FARM_OWNER"]).status_code == 200
+    assert get(OWNER_A_ID, ["FARM_OWNER"]).json()["deviceId"] == NODE_A1
+    assert get(TECH_A_ID, ["TECHNICIAN"]).status_code == 200      # assigned to Farm A
+    assert get(OWNER_B_ID, ["FARM_OWNER"]).status_code == 403     # cross-tenant
+    assert get(TECH_B_ID, ["TECHNICIAN"]).status_code == 403      # unassigned technician
+    unknown = get(OWNER_A_ID, ["FARM_OWNER"], cmd="cmd-999")
+    assert unknown.status_code == 403 and unknown.json()["detail"] == get(OWNER_B_ID, ["FARM_OWNER"]).json()["detail"]
+    assert client.get("/api/iot/commands/cmd-001").status_code == 401
 
 
 # =============================================================================

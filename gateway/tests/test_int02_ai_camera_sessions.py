@@ -273,14 +273,23 @@ def test_list_cameras_tenant_authorization_and_query_forwarding(env):
     assert c.get("/api/v1/ai/cameras").status_code == 401
     assert c.get(f"/api/v1/ai/cameras?farmId={FARM_A}").status_code == 401
 
-    # Non-admin roles (Owner A, Owner B, Technician) fail closed with 403 on listing (0 cross-tenant leakage)
+    # INT05-R3: non-admins must name a farm they own / are assigned to; denied requests never reach AI
     for uid, role in ((OWNER_A, "FARM_OWNER"), (OWNER_B, "FARM_OWNER"), (TECH_A, "TECHNICIAN")):
         h = _h(uid, role)
         assert c.get("/api/v1/ai/cameras", headers=h).status_code == 403
-        assert c.get(f"/api/v1/ai/cameras?farmId={FARM_A}", headers=h).status_code == 403
-        assert c.get(f"/api/v1/ai/cameras?farm_id={FARM_B}", headers=h).status_code == 403
-        assert c.get("/api/v1/ai/cameras?farmId=FARM-NONEXISTENT", headers=h).status_code == 403
+        assert c.get("/api/v1/ai/cameras?farmId=FARM-NONEXISTENT", headers=h).status_code in (403, 404)
+    assert c.get(f"/api/v1/ai/cameras?farmId={FARM_A}", headers=_h(OWNER_B, "FARM_OWNER")).status_code == 403
+    assert c.get(f"/api/v1/ai/cameras?farm_id={FARM_B}", headers=_h(OWNER_A, "FARM_OWNER")).status_code == 403
+    assert c.get(f"/api/v1/ai/cameras?farm_id={FARM_B}", headers=_h(TECH_A, "TECHNICIAN")).status_code == 403
     assert s["ai_calls"] == []
+
+    # Owner A and assigned Technician A see only Farm A cameras; the canonical farm filter is forwarded
+    for uid, role in ((OWNER_A, "FARM_OWNER"), (TECH_A, "TECHNICIAN")):
+        r = c.get(f"/api/v1/ai/cameras?farmId={FARM_A}", headers=_h(uid, role))
+        assert r.status_code == 200
+        assert [cam["cameraId"] for cam in r.json()] == ["CAM-01"]
+        assert f"farm_id={FARM_A}" in s["ai_calls"][-1]["url"]
+    s["ai_calls"].clear()
 
     # Conflicting farm_id and farmId rejected with 400 before forwarding
     r_conf = c.get(f"/api/v1/ai/cameras?farm_id={FARM_A}&farmId={FARM_B}", headers=_h(ADMIN, "ADMIN"))
