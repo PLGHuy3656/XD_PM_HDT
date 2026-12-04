@@ -170,6 +170,8 @@ services:
       # Owner INT05 acceptance directive: export demo video (SAMPLE_15S/DEMO_VIDEO) line-crossing counts
       # to NiFi Flow 4 -> analytics_db so Analytics charts populate during local demo sessions.
       AI_ANALYTICS_INCLUDE_DEMO_COUNTS: ${AI_ANALYTICS_INCLUDE_DEMO_COUNTS:-true}
+      # Default false (safety gate); set true only in local git-ignored .env.int05 when testing demo predator FCM pushes.
+      AI_DEMO_PUBLISH_EXTERNAL_ALERTS: ${AI_DEMO_PUBLISH_EXTERNAL_ALERTS:-false}
     depends_on:
       postgres: {condition: service_healthy}
       management-service: {condition: service_healthy}
@@ -253,7 +255,14 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-      args: {VITE_API_BASE_URL: ""}
+      args:
+        VITE_API_BASE_URL: ""
+        VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY:-}
+        VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN:-}
+        VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID:-}
+        VITE_FIREBASE_MESSAGING_SENDER_ID: ${VITE_FIREBASE_MESSAGING_SENDER_ID:-}
+        VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID:-}
+        VITE_FIREBASE_VAPID_KEY: ${VITE_FIREBASE_VAPID_KEY:-}
     hostname: frontend
     restart: unless-stopped
     ports: ["127.0.0.1:59080:80"]

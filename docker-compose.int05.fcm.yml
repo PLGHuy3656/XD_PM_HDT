@@ -1,0 +1,24 @@
+# ==============================================================================
+# SwiftletCare — INT05 Optional FCM Web Push Runtime Credentials Overlay
+# (Inherited directly from INT03/INT04 docker-compose.int03.fcm.yml)
+#
+# Requires:
+# - Firebase Service Account JSON placed OUTSIDE the repo
+#   (e.g. D:/Development/Secrets/swiftletcare-fcm.json)
+# - FIREBASE_PROJECT_ID, FIREBASE_SERVICE_ACCOUNT_HOST_PATH, and VITE_FIREBASE_*
+#   configured in git-ignored .env.int05. Never commit private keys or copy into images.
+#
+#   docker compose -p swiftletcare-int05-rebaseline \
+#     -f docker-compose.int05.yml \
+#     -f docker-compose.int05.fcm.yml \
+#     --env-file .env.int05 \
+#     up -d --build --no-deps notification-service frontend
+# ==============================================================================
+
+services:
+  notification-service:
+    environment:
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:?FIREBASE_PROJECT_ID is required}
+      FIREBASE_SERVICE_ACCOUNT_PATH: /run/secrets/firebase-service-account.json
+    volumes:
+      - ${FIREBASE_SERVICE_ACCOUNT_HOST_PATH:?FIREBASE_SERVICE_ACCOUNT_HOST_PATH is required}:/run/secrets/firebase-service-account.json:ro
