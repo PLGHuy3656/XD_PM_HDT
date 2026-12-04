@@ -192,3 +192,32 @@ def get_internal_analytics_dimensions(
         ) from exc
 
     return {"farms": farms, "zones": zones, "devices": devices}
+
+
+@router.get(
+    "/users/{user_id}/contact",
+    summary="INT05-R3: delivery contact of one user for Notification email (service-to-service only)",
+)
+def get_internal_user_contact(
+    user_id: str = Path(..., description="User UUID"),
+    _service_auth: Dict[str, Any] = Depends(verify_internal_service),
+):
+    """Returns only what the email channel needs; Notification must not persist it."""
+    import uuid as _uuid
+    from app.database import get_connection
+
+    try:
+        uid = _uuid.UUID(str(user_id).strip())
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid user identifier")
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id, email, full_name, status FROM users WHERE id = %s", (str(uid),))
+                row = cur.fetchone()
+    except psycopg.Error as exc:
+        logger.error("[INTERNAL_ROUTES] user contact lookup failed: %s", exc)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database service unavailable") from exc
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    return {"userId": str(row[0]), "email": row[1], "fullName": row[2], "status": row[3]}
