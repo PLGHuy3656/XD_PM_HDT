@@ -210,8 +210,20 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
         self._recent_events: Deque[AIEvent] = deque()
         self._events_by_id: Dict[str, AIEvent] = {}
         self._session_started_us: Dict[str, int] = {}  # INT02: per-camera session boundary
+        self._camera_session_context: Dict[str, tuple[Optional[str], str]] = {}
         self.count_persistence_failures: int = 0
         self.event_persistence_failures: int = 0
+
+    def set_camera_session_context(
+        self, camera_id: str, session_id: Optional[str], source_mode: str = "CONFIGURED"
+    ) -> None:
+        """Associates active session_id and source_mode with a camera for durable writes."""
+        with self._lock:
+            self._camera_session_context[camera_id] = (session_id, source_mode)
+
+    def clear_camera_session_context(self, camera_id: str) -> None:
+        with self._lock:
+            self._camera_session_context.pop(camera_id, None)
 
     @property
     def redis_enabled(self) -> bool:
@@ -409,7 +421,16 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
         """
         if self._count_repository is not None:
             try:
-                self._count_repository.save(update)
+                with self._lock:
+                    sess_id, src_mode = self._camera_session_context.get(
+                        update.cameraId, (None, "CONFIGURED")
+                    )
+                try:
+                    self._count_repository.save(
+                        update, session_id=sess_id, source_mode=src_mode
+                    )
+                except TypeError:
+                    self._count_repository.save(update)
             except Exception as exc:
                 with self._lock:
                     self.count_persistence_failures += 1
@@ -449,10 +470,19 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
 
         Returns True on success, False if durable persistence failed.
         """
-        is_demo = getattr(event, "sourceMode", None) in ("DEMO_VIDEO", "SAMPLE_15S")
-        if self._event_repository is not None and (not is_demo or settings.ai_demo_publish_external_alerts):
+        if self._event_repository is not None:
             try:
-                self._event_repository.save(event)
+                with self._lock:
+                    sess_id, src_mode = self._camera_session_context.get(
+                        event.cameraId, (None, "CONFIGURED")
+                    )
+                eff_mode = getattr(event, "sourceMode", None) or src_mode
+                try:
+                    self._event_repository.save(
+                        event, session_id=sess_id, source_mode=eff_mode
+                    )
+                except TypeError:
+                    self._event_repository.save(event)
             except Exception as exc:
                 with self._lock:
                     self.event_persistence_failures += 1
@@ -613,17 +643,32 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
         limit: int = 100,
         start_time: Optional[datetime | str] = None,
         end_time: Optional[datetime | str] = None,
+        include_demo: bool = True,
     ) -> List[CountUpdate]:
         if self._count_repository is not None:
             try:
                 if start_time is not None and end_time is not None:
-                    return self._count_repository.list_by_time_range(
-                        camera_id=camera_id,
-                        start_time=start_time,
-                        end_time=end_time,
-                        limit=limit,
+                    try:
+                        return self._count_repository.list_by_time_range(
+                            camera_id=camera_id,
+                            start_time=start_time,
+                            end_time=end_time,
+                            limit=limit,
+                            include_demo=include_demo,
+                        )
+                    except TypeError:
+                        return self._count_repository.list_by_time_range(
+                            camera_id=camera_id,
+                            start_time=start_time,
+                            end_time=end_time,
+                            limit=limit,
+                        )
+                try:
+                    return self._count_repository.list_by_camera(
+                        camera_id=camera_id, limit=limit, include_demo=include_demo
                     )
-                return self._count_repository.list_by_camera(camera_id=camera_id, limit=limit)
+                except TypeError:
+                    return self._count_repository.list_by_camera(camera_id=camera_id, limit=limit)
             except Exception as exc:
                 logger.warning(
                     "[AI COUNT QUERY WARNING] Failed to list CountUpdate history for camera='%s': %s",
@@ -633,15 +678,23 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
         latest = self.get_latest_count(camera_id)
         return [latest] if latest is not None else []
 
-    def get_count_history(self, camera_id: str, limit: int = 20) -> List[CountUpdate]:
+    def get_count_history(
+        self, camera_id: str, limit: int = 20, include_demo: bool = True
+    ) -> List[CountUpdate]:
         """Return recent CountUpdate items for a camera ordered newest-first."""
         if limit <= 0:
             raise ValueError("limit must be > 0")
+        if not include_demo and self._count_repository is not None:
+            return self.list_count_updates(
+                camera_id=camera_id, limit=limit, include_demo=False
+            )
         with self._lock:
             history = self._count_history.get(camera_id)
             if history:
                 return list(reversed(history))[:limit]
-        return self.list_count_updates(camera_id=camera_id, limit=limit)
+        return self.list_count_updates(
+            camera_id=camera_id, limit=limit, include_demo=include_demo
+        )
 
     def get_camera_status(self, camera_id: str) -> Optional[CameraRuntimeStatus]:
         """Returns live CameraRuntimeStatus from Redis `ai:runtime:{cameraId}`.

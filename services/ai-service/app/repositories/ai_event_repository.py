@@ -15,6 +15,10 @@ from app.ports.metadata_resolver import (
     CameraMetadataResolver,
     default_camera_metadata_resolver,
 )
+from app.repositories.camera_session_repository import (
+    is_demo_source_mode,
+    normalize_source_mode,
+)
 from app.schemas.canonical import AIEvent, BoundingBox, epoch_to_iso8601_utc
 
 logger = logging.getLogger("ai_service.repository.ai_event")
@@ -110,15 +114,26 @@ class InMemoryAIEventRepository:
 
     def __init__(self) -> None:
         self._events_by_id: Dict[str, AIEvent] = {}
+        self._demo_flags: Dict[str, bool] = {}
         self._order: List[str] = []
 
-    def save(self, event: AIEvent) -> bool:
+    def save(
+        self,
+        event: AIEvent,
+        *,
+        session_id: Optional[str] = None,
+        source_mode: Optional[str] = None,
+        is_demo: Optional[bool] = None,
+    ) -> bool:
         if event.eventId in self._events_by_id:
             return False
         sanitized = event.model_copy(
             update={"snapshot": _normalize_snapshot_ref(event.snapshot)}
         )
+        eff_mode = normalize_source_mode(source_mode or getattr(event, "sourceMode", None))
+        eff_demo = is_demo_source_mode(eff_mode) if is_demo is None else bool(is_demo)
         self._events_by_id[event.eventId] = sanitized
+        self._demo_flags[event.eventId] = eff_demo
         self._order.append(event.eventId)
         return True
 
@@ -130,8 +145,13 @@ class InMemoryAIEventRepository:
         camera_id: Optional[str] = None,
         farm_id: Optional[str] = None,
         limit: int = 100,
+        include_demo: bool = True,
     ) -> List[AIEvent]:
-        items = [self._events_by_id[eid] for eid in reversed(self._order) if eid in self._events_by_id]
+        items = [
+            self._events_by_id[eid]
+            for eid in reversed(self._order)
+            if eid in self._events_by_id and (include_demo or not self._demo_flags.get(eid, False))
+        ]
         if camera_id is not None:
             items = [e for e in items if e.cameraId == camera_id]
         if farm_id is not None:
@@ -139,11 +159,11 @@ class InMemoryAIEventRepository:
         items.sort(key=lambda e: _parse_iso_to_utc(e.detectedAt), reverse=True)
         return items[:limit]
 
-    def list_by_camera(self, camera_id: str, limit: int = 100) -> List[AIEvent]:
-        return self.list_recent(camera_id=camera_id, limit=limit)
+    def list_by_camera(self, camera_id: str, limit: int = 100, include_demo: bool = True) -> List[AIEvent]:
+        return self.list_recent(camera_id=camera_id, limit=limit, include_demo=include_demo)
 
-    def list_by_farm(self, farm_id: str, limit: int = 100) -> List[AIEvent]:
-        return self.list_recent(farm_id=farm_id, limit=limit)
+    def list_by_farm(self, farm_id: str, limit: int = 100, include_demo: bool = True) -> List[AIEvent]:
+        return self.list_recent(farm_id=farm_id, limit=limit, include_demo=include_demo)
 
     def list_by_time_range(
         self,
@@ -151,6 +171,7 @@ class InMemoryAIEventRepository:
         end_time: datetime | str,
         camera_id: Optional[str] = None,
         limit: int = 500,
+        include_demo: bool = True,
     ) -> List[AIEvent]:
         s_dt = _parse_iso_to_utc(start_time)
         e_dt = _parse_iso_to_utc(end_time)
@@ -159,12 +180,14 @@ class InMemoryAIEventRepository:
             for e in self._events_by_id.values()
             if s_dt <= _parse_iso_to_utc(e.detectedAt) <= e_dt
             and (camera_id is None or e.cameraId == camera_id)
+            and (include_demo or not self._demo_flags.get(e.eventId, False))
         ]
         items.sort(key=lambda e: _parse_iso_to_utc(e.detectedAt), reverse=True)
         return items[:limit]
 
     def clear(self) -> None:
         self._events_by_id.clear()
+        self._demo_flags.clear()
         self._order.clear()
 
 
@@ -218,11 +241,20 @@ class PostgreSQLAIEventRepository:
             }
         )
 
-    def save(self, event: AIEvent) -> bool:
+    def save(
+        self,
+        event: AIEvent,
+        *,
+        session_id: Optional[str] = None,
+        source_mode: Optional[str] = None,
+        is_demo: Optional[bool] = None,
+    ) -> bool:
         farm_id = event.farmId or self._metadata_resolver.resolve_farm_id(event.cameraId)
         zone_id = event.zoneId or self._metadata_resolver.resolve_zone_id(event.cameraId)
         detected_at_dt = _parse_iso_to_utc(event.detectedAt)
         snapshot_ref = _normalize_snapshot_ref(event.snapshot)
+        eff_mode = normalize_source_mode(source_mode or getattr(event, "sourceMode", None))
+        eff_demo = is_demo_source_mode(eff_mode) if is_demo is None else bool(is_demo)
         bbox_dict = {
             "x1": event.bbox.x1,
             "y1": event.bbox.y1,
@@ -236,11 +268,13 @@ class PostgreSQLAIEventRepository:
                     """
                     INSERT INTO ai_events (
                         event_id, event_type, camera_id, farm_id, zone_id,
+                        session_id, source_mode, is_demo,
                         frame_id, predator_class, confidence,
                         bbox, bbox_x1, bbox_y1, bbox_x2, bbox_y2,
                         snapshot_ref, detected_at
                     ) VALUES (
                         %s, %s, %s, %s, %s,
+                        %s, %s, %s,
                         %s, %s, %s,
                         %s, %s, %s, %s, %s,
                         %s, %s
@@ -254,6 +288,9 @@ class PostgreSQLAIEventRepository:
                         event.cameraId,
                         farm_id,
                         zone_id,
+                        session_id,
+                        eff_mode,
+                        eff_demo,
                         event.frameId,
                         event.cls,
                         event.confidence,
@@ -295,6 +332,7 @@ class PostgreSQLAIEventRepository:
         camera_id: Optional[str] = None,
         farm_id: Optional[str] = None,
         limit: int = 100,
+        include_demo: bool = True,
     ) -> List[AIEvent]:
         query = """
             SELECT
@@ -306,6 +344,8 @@ class PostgreSQLAIEventRepository:
             WHERE 1=1
         """
         params: list[Any] = []
+        if not include_demo:
+            query += " AND is_demo = FALSE"
         if camera_id is not None:
             query += " AND camera_id = %s"
             params.append(camera_id)
@@ -321,11 +361,11 @@ class PostgreSQLAIEventRepository:
                 rows = cur.fetchall()
         return [self._row_to_domain(r) for r in rows]
 
-    def list_by_camera(self, camera_id: str, limit: int = 100) -> List[AIEvent]:
-        return self.list_recent(camera_id=camera_id, limit=limit)
+    def list_by_camera(self, camera_id: str, limit: int = 100, include_demo: bool = True) -> List[AIEvent]:
+        return self.list_recent(camera_id=camera_id, limit=limit, include_demo=include_demo)
 
-    def list_by_farm(self, farm_id: str, limit: int = 100) -> List[AIEvent]:
-        return self.list_recent(farm_id=farm_id, limit=limit)
+    def list_by_farm(self, farm_id: str, limit: int = 100, include_demo: bool = True) -> List[AIEvent]:
+        return self.list_recent(farm_id=farm_id, limit=limit, include_demo=include_demo)
 
     def list_by_time_range(
         self,

@@ -1,4 +1,4 @@
-﻿-- Migration 004 (INT03-R1): additive, idempotent, safe to re-run.
+-- Migration 004 (INT03-R1): additive, idempotent, safe to re-run.
 -- 1) management_event_outbox: business events recorded AFTER the business transaction commits and
 --    published to RabbitMQ (exchange swiftlet.domain.events) by a background dispatcher with retry.
 -- 2) inspection_requests (+ history): Owner "Yêu cầu kiểm tra" minimum viable workflow
