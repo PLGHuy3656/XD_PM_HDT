@@ -5,13 +5,15 @@ import { useAuth } from '../../../context/AuthContext.js'
 import { getMockFarms, normalizeFarm, normalizeZone } from '../adapters/farmAdapter.js'
 import { getActiveFarm, setActiveFarm } from '../activeFarmStore.js'
 
+const EMPTY_ZONES = []
+
 export function useFarms() {
   const { user } = useAuth()
   const userId = user?.id || null
   const [farms, setFarms] = useState([])
   // INT01-R1: start from the farm this user last worked on (validated against the scoped list below)
   const [selectedFarmId, setSelectedFarmId] = useState(() => getActiveFarm(userId)?.farmId || null)
-  const [zones, setZones] = useState([])
+  const [zoneResult, setZoneResult] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
 
@@ -24,10 +26,6 @@ export function useFarms() {
         const mockList = getMockFarms()
         setFarms(mockList)
         setSelectedFarmId((prev) => prev || (mockList.length > 0 ? mockList[0].id : null))
-        if (mockList.length > 0) {
-          const first = mockList[0]
-          setZones(first.zones || [])
-        }
         return
       }
 
@@ -54,16 +52,7 @@ export function useFarms() {
 
   // Fetch zones when selectedFarmId changes in real mode
   useEffect(() => {
-    if (!selectedFarmId) {
-      setZones([])
-      return
-    }
-
-    if (USE_MOCK) {
-      const current = farms.find((f) => f.id === selectedFarmId)
-      setZones(current?.zones || [])
-      return
-    }
+    if (!selectedFarmId || USE_MOCK) return
 
     let isMounted = true
     const controller = new AbortController()
@@ -73,12 +62,12 @@ export function useFarms() {
         const resp = await farmsApi.getFarmZones(selectedFarmId, { signal: controller.signal })
         const rawZones = Array.isArray(resp) ? resp : resp?.items || resp?.data || []
         if (isMounted) {
-          setZones(rawZones.map(normalizeZone))
+          setZoneResult({ farmId: selectedFarmId, zones: rawZones.map(normalizeZone) })
         }
       } catch (err) {
         if (err?.code !== 'ABORTED' && isMounted) {
           // If zones fail, fallback to empty array
-          setZones([])
+          setZoneResult({ farmId: selectedFarmId, zones: EMPTY_ZONES })
         }
       }
     }
@@ -101,6 +90,9 @@ export function useFarms() {
   }, [fetchFarms])
 
   const selectedFarm = farms.find((f) => f.id === selectedFarmId) || farms[0] || null
+  const zones = USE_MOCK
+    ? selectedFarm?.zones || EMPTY_ZONES
+    : zoneResult?.farmId === selectedFarmId ? zoneResult.zones : EMPTY_ZONES
 
   // INT01-R1: share the page's (RBAC-scoped) farm selection with the Header telemetry strip
   useEffect(() => {
