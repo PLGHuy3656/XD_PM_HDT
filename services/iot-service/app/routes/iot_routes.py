@@ -321,3 +321,61 @@ def provision_device(device_id: str, body: ProvisionDeviceRequest):
     return default_diagnostics_service.provision_device(device_id, body)
 
 
+
+
+# =============================================================================
+# INT05-R3 FR-ALT-07: predator alarm automation (service/admin only: internal key enforced by this router)
+# =============================================================================
+from pydantic import BaseModel, ConfigDict, Field  # noqa: E402
+
+
+class PredatorAlarmPolicyRequest(BaseModel):
+    """Every operating value is mandatory: the SRS defines none, so nothing is defaulted."""
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+    maxActivationSeconds: int = Field(..., ge=1, le=3600)
+    cooldownSeconds: int = Field(..., ge=0)
+    manualOverrideSeconds: int = Field(..., ge=0)
+    minConfidence: float = Field(..., ge=0, le=1)
+    updatedBy: str | None = Field(default=None, max_length=100)
+
+
+class PredatorAlarmStopRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    farmId: str | None = Field(default=None, max_length=64)
+    requestedBy: str | None = Field(default=None, max_length=100)
+
+
+@router.put("/predator-alarm/policies/{farm_id}/{device_id}", summary="Opt a device in/out of predator alarm automation")
+def put_predator_alarm_policy(farm_id: str, device_id: str, body: PredatorAlarmPolicyRequest):
+    from app.services.predator_alarm_service import Policy, get_predator_alarm_service
+
+    try:
+        get_predator_alarm_service().upsert_policy(
+            Policy(farm_id, device_id, body.enabled, body.maxActivationSeconds, body.cooldownSeconds,
+                   body.manualOverrideSeconds, body.minConfidence), body.updatedBy)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    return {"farmId": farm_id, "deviceId": device_id, **body.model_dump()}
+
+
+@router.get("/predator-alarm/policies", summary="List predator alarm policies")
+def list_predator_alarm_policies(farm_id: str | None = Query(default=None, alias="farmId", max_length=64)):
+    from app.services.predator_alarm_service import get_predator_alarm_service
+
+    return get_predator_alarm_service().list_policies(farm_id)
+
+
+@router.post("/predator-alarm/emergency-stop", summary="Disable automation and switch active alarms OFF now")
+def predator_alarm_emergency_stop(body: PredatorAlarmStopRequest):
+    from app.services.predator_alarm_service import get_predator_alarm_service
+
+    return get_predator_alarm_service().emergency_stop(body.farmId, body.requestedBy)
+
+
+@router.get("/predator-alarm/audit", summary="Predator alarm decision audit with command ACK status")
+def list_predator_alarm_audit(farm_id: str | None = Query(default=None, alias="farmId", max_length=64),
+                              limit: int = Query(default=50, ge=1, le=500)):
+    from app.services.predator_alarm_service import get_predator_alarm_service
+
+    return get_predator_alarm_service().list_audit(farm_id, limit)

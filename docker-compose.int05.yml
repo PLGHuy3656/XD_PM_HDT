@@ -132,6 +132,12 @@ services:
       INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_TOKEN}
       IOT_REQUIRE_INTERNAL_AUTH: "true"
       EVENTS_ENABLED: "true"
+      # IoT only publishes domain events (threshold/offline alerts) and consumes predator events when this is true
+      RABBITMQ_ENABLED: "true"
+      # FR-ALT-07 safety: automation OFF and empty allowlist unless explicitly set in .env.int05.
+      # The MQTT broker binds to 127.0.0.1, so only the local simulator can ever be addressed from this stack.
+      PREDATOR_ALARM_AUTOMATION_ENABLED: ${PREDATOR_ALARM_AUTOMATION_ENABLED:-false}
+      PREDATOR_ALARM_DEVICE_ALLOWLIST: ${PREDATOR_ALARM_DEVICE_ALLOWLIST:-}
     depends_on:
       postgres: {condition: service_healthy}
       mosquitto: {condition: service_healthy}
@@ -261,6 +267,7 @@ services:
       MQTT_BROKER_HOST: mosquitto
       MQTT_BROKER_PORT: "1883"
       DEVICE_ID: SWC-DEMO-NODE-001
+      SIM_FAULT_MODE: ${SIM_FAULT_MODE:-}  # test knob, e.g. alarm=FAILED or alarm=NOACK
     volumes:
       - ./firmware/esp32_simulator.py:/app/esp32_simulator.py:ro
     command: ["python", "-u", "/app/esp32_simulator.py"]
