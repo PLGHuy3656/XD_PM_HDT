@@ -1,6 +1,15 @@
-from typing import Protocol
+from datetime import timezone
+import json
+from typing import Any, Protocol
 
-from app.schemas.telemetry import AcceptedTelemetry
+from app.config import settings
+from app.schemas.telemetry import (
+    AcceptedTelemetry,
+    ActuatorState,
+    DeviceRuntimeState,
+    TelemetryMetrics,
+    TelemetryProvenance,
+)
 
 
 class TelemetryRepository(Protocol):
@@ -87,4 +96,185 @@ class InMemoryTelemetryRepository:
         self._device_farms.clear()
 
 
-default_telemetry_repository = InMemoryTelemetryRepository()
+class PostgreSQLTelemetryRepository:
+    """Durable PostgreSQL implementation of TelemetryRepository backed by `iot_db`."""
+
+    def __init__(self, database_url: str | None = None) -> None:
+        self._database_url = database_url
+        self._device_farms: dict[str, str] = {}
+
+    def register_device_farm(self, device_id: str, farm_id: str) -> None:
+        """In-process hint only; Management Service remains the authoritative registry."""
+        self._device_farms[device_id] = farm_id
+
+    @staticmethod
+    def _row_to_domain(row: dict[str, Any]) -> AcceptedTelemetry:
+        received_at = row["received_at"]
+        if received_at.tzinfo is None:
+            received_at = received_at.replace(tzinfo=timezone.utc)
+        else:
+            received_at = received_at.astimezone(timezone.utc)
+
+        raw_prov = row.get("provenance")
+        if isinstance(raw_prov, str):
+            raw_prov = json.loads(raw_prov)
+        provenance = TelemetryProvenance.model_validate(raw_prov) if raw_prov else None
+
+        return AcceptedTelemetry(
+            device_id=row["device_id"],
+            farm_id=row.get("farm_id"),
+            received_at=received_at,
+            metrics=TelemetryMetrics(
+                temperature=float(row["temperature"]),
+                humidity=float(row["humidity"]),
+                co2=float(row["co2"]) if row.get("co2") is not None else None,
+                lux=float(row["lux"]) if row.get("lux") is not None else None,
+                audioRms=float(row["audio_rms"]) if row.get("audio_rms") is not None else None,
+                audioHealthy=row.get("audio_healthy"),
+            ),
+            actuators=ActuatorState(
+                misting=bool(row["actuator_misting"]),
+                fan=bool(row["actuator_fan"]),
+                heater=bool(row["actuator_heater"]),
+                alarm=bool(row["actuator_alarm"]),
+            ),
+            state=DeviceRuntimeState(
+                mode=row["control_mode"],
+                networkRssi=int(row["network_rssi"]) if row.get("network_rssi") is not None else None,
+                freeHeap=int(row["free_heap"]) if row.get("free_heap") is not None else None,
+            ),
+            provenance=provenance,
+        )
+
+    def save(self, telemetry: AcceptedTelemetry) -> None:
+        from psycopg.types.json import Jsonb
+        from app.database import get_connection
+
+        effective_farm = telemetry.farm_id or self._device_farms.get(telemetry.device_id)
+        if telemetry.farm_id is None and effective_farm is not None:
+            object.__setattr__(telemetry, "farm_id", effective_farm)
+
+        received_at = telemetry.received_at
+        if received_at.tzinfo is None:
+            received_at = received_at.replace(tzinfo=timezone.utc)
+        else:
+            received_at = received_at.astimezone(timezone.utc)
+
+        prov_json = (
+            Jsonb(telemetry.provenance.model_dump(mode="json"))
+            if telemetry.provenance is not None
+            else None
+        )
+
+        with get_connection(self._database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO iot_telemetry_readings (
+                        device_id, farm_id,
+                        temperature, humidity, co2, lux, audio_rms, audio_healthy,
+                        actuator_misting, actuator_fan, actuator_heater, actuator_alarm,
+                        control_mode, network_rssi, free_heap, provenance, received_at
+                    ) VALUES (
+                        %s, %s,
+                        %s, %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s
+                    )
+                    ON CONFLICT (device_id, received_at) DO NOTHING
+                    """,
+                    (
+                        telemetry.device_id,
+                        effective_farm,
+                        telemetry.metrics.temperature,
+                        telemetry.metrics.humidity,
+                        telemetry.metrics.co2,
+                        telemetry.metrics.lux,
+                        telemetry.metrics.audioRms,
+                        telemetry.metrics.audioHealthy,
+                        telemetry.actuators.misting,
+                        telemetry.actuators.fan,
+                        telemetry.actuators.heater,
+                        telemetry.actuators.alarm,
+                        telemetry.state.mode,
+                        telemetry.state.networkRssi,
+                        telemetry.state.freeHeap,
+                        prov_json,
+                        received_at,
+                    ),
+                )
+            conn.commit()
+
+    def get_latest(self, device_id: str) -> AcceptedTelemetry | None:
+        rows = self.list_by_device(device_id, limit=1)
+        return rows[0] if rows else None
+
+    def list_by_device(
+        self, device_id: str, limit: int = 100
+    ) -> list[AcceptedTelemetry]:
+        from psycopg.rows import dict_row
+        from app.database import get_connection
+
+        with get_connection(self._database_url) as conn:
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        device_id, farm_id,
+                        temperature, humidity, co2, lux, audio_rms, audio_healthy,
+                        actuator_misting, actuator_fan, actuator_heater, actuator_alarm,
+                        control_mode, network_rssi, free_heap, provenance, received_at
+                    FROM iot_telemetry_readings
+                    WHERE device_id = %s
+                    ORDER BY received_at DESC, created_at DESC
+                    LIMIT %s
+                    """,
+                    (device_id, limit),
+                )
+                rows = cur.fetchall()
+        return [self._row_to_domain(r) for r in rows]
+
+    def get_latest_by_farm(self, farm_id: str) -> AcceptedTelemetry | None:
+        rows = self.list_by_farm(farm_id, limit=1)
+        return rows[0] if rows else None
+
+    def list_by_farm(
+        self, farm_id: str, limit: int = 100
+    ) -> list[AcceptedTelemetry]:
+        from psycopg.rows import dict_row
+        from app.database import get_connection
+
+        with get_connection(self._database_url) as conn:
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        device_id, farm_id,
+                        temperature, humidity, co2, lux, audio_rms, audio_healthy,
+                        actuator_misting, actuator_fan, actuator_heater, actuator_alarm,
+                        control_mode, network_rssi, free_heap, provenance, received_at
+                    FROM iot_telemetry_readings
+                    WHERE farm_id = %s
+                    ORDER BY received_at DESC, created_at DESC
+                    LIMIT %s
+                    """,
+                    (farm_id, limit),
+                )
+                rows = cur.fetchall()
+        return [self._row_to_domain(r) for r in rows]
+
+    def clear(self) -> None:
+        from app.database import get_connection
+
+        with get_connection(self._database_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM iot_telemetry_readings")
+            conn.commit()
+        self._device_farms.clear()
+
+
+default_telemetry_repository: TelemetryRepository = (
+    PostgreSQLTelemetryRepository()
+    if settings.iot_database_url
+    else InMemoryTelemetryRepository()
+)

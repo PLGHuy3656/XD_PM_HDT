@@ -1,5 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
+from app.security import require_internal_service
+
 from app.mqtt.topics import TopicParseError
 from app.routes.dependencies import (
     get_command_service,
@@ -28,7 +30,12 @@ from app.services.diagnostics_service import (
 from app.services.presence_service import DevicePresenceService
 from app.services.telemetry_service import TelemetryService
 
-router = APIRouter(prefix="/api/iot", tags=["IoT"])
+# INT01-R1: every IoT API route requires the internal service key (Gateway/Management only).
+router = APIRouter(
+    prefix="/api/iot",
+    tags=["IoT"],
+    dependencies=[Depends(require_internal_service)],
+)
 
 
 @router.get(
@@ -118,6 +125,43 @@ def list_device_presence(
 
 
 @router.get(
+    "/analytics/telemetry-snapshot",
+    summary="INT04: export latest telemetry snapshot across active devices for NiFi Analytics ETL",
+)
+def get_analytics_telemetry_snapshot(
+    presence_svc: DevicePresenceService = Depends(get_presence_service),
+    telemetry_svc: TelemetryService = Depends(get_telemetry_service),
+):
+    from app.domain_events.metadata_resolver import default_metadata_resolver
+
+    items = []
+    for p in presence_svc.list_all():
+        rec = telemetry_svc.get_latest(p.device_id)
+        if rec is None:
+            continue
+        meta = default_metadata_resolver.resolve(p.device_id)
+        farm_id = rec.farm_id or (meta.farm_id if meta else None)
+        zone_id = meta.zone_id if meta else None
+        if not farm_id or not zone_id:
+            continue
+        items.append(
+            {
+                "farm_id": str(farm_id),
+                "zone_id": str(zone_id),
+                "device_id": str(rec.device_id),
+                "recorded_at": rec.received_at.isoformat(),
+                "temperature": rec.metrics.temperature,
+                "humidity": rec.metrics.humidity,
+                "co2": rec.metrics.co2,
+                "lux": rec.metrics.lux,
+                "audio_rms": rec.metrics.audioRms,
+                "has_data_gaps": False,
+            }
+        )
+    return {"items": items}
+
+
+@router.get(
     "/devices/{device_id}/presence",
     response_model=PresenceResponse,
     summary="Get current runtime presence state for a specific device",
@@ -135,6 +179,24 @@ def get_device_presence(
     return PresenceResponse.from_domain(presence)
 
 
+def _ensure_registered_command_target(device_id: str) -> None:
+    """INT01-R1 defense in depth: never publish a command to a node_id Management does not know.
+
+    Enforced whenever the authoritative Management lookup is configured (INT01/production).
+    Fail-closed: unregistered/inactive device or unreachable Management -> no MQTT publish.
+    """
+    from app.config import settings as _settings
+    from app.domain_events.metadata_resolver import default_metadata_resolver
+
+    if not (_settings.management_service_url or "").strip():
+        return  # offline unit-test mode (no authoritative registry configured)
+    if default_metadata_resolver.resolve(device_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Device '{device_id}' is not a registered active device",
+        )
+
+
 @router.post(
     "/devices/{device_id}/commands/relay",
     response_model=CommandResponse,
@@ -146,6 +208,7 @@ def create_relay_command(
     body: RelayCommandRequest,
     svc: DeviceCommandService = Depends(get_command_service),
 ) -> CommandResponse:
+    _ensure_registered_command_target(device_id)
     try:
         cmd = svc.send_set_relay_command(
             device_id=device_id,
@@ -171,6 +234,7 @@ def create_config_command(
     body: ConfigCommandRequest,
     svc: DeviceCommandService = Depends(get_command_service),
 ) -> CommandResponse:
+    _ensure_registered_command_target(device_id)
     try:
         cmd = svc.send_update_thresholds_command(
             device_id=device_id,
