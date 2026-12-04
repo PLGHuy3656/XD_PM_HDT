@@ -1,3 +1,4 @@
+WiFiManager
 PubSubClient
 ArduinoJson
 DHT sensor library

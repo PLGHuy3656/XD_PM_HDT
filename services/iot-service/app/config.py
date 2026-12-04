@@ -59,6 +59,18 @@ class Settings(BaseSettings):
     # Device Presence Configuration
     device_stale_timeout_seconds: int = 90
 
+    # Telemetry In-Memory Retention (Ring Buffer + TTL) to prevent unbounded RAM growth
+    telemetry_max_records_per_device: int = Field(
+        default=2000,
+        ge=1,
+        validation_alias=AliasChoices("telemetry_max_records_per_device", "TELEMETRY_MAX_RECORDS_PER_DEVICE"),
+    )
+    telemetry_retention_seconds: int = Field(
+        default=86400,
+        ge=0,
+        validation_alias=AliasChoices("telemetry_retention_seconds", "TELEMETRY_RETENTION_SECONDS"),
+    )
+
     # Authoritative Management Service Internal Metadata Lookup (INT01)
     management_service_url: str = Field(
         default="",
