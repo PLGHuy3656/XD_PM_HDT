@@ -8,14 +8,14 @@ function EnvironmentChart({ metric }) {
   const usableWidth = width - padding * 2
   const usableHeight = height - padding * 2
 
-  const values = Array.isArray(metric?.values) ? metric.values : []
+  const values = metric?.values
   const minVal = metric?.min ?? 0
   const maxVal = metric?.max ?? 100
   const range = (maxVal - minVal) || 1
 
   const points = useMemo(
     () =>
-      values.map((value, index) => {
+      (Array.isArray(values) ? values : []).map((value, index) => {
         const x =
           padding +
           (index / ((values.length - 1) || 1)) *

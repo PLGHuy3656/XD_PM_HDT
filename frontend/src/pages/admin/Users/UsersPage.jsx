@@ -66,7 +66,7 @@ function getToday() {
 }
 
 function UsersPage() {
-  const { users: realUsers, loading, error } = useAdminData()
+  const { users: realUsers } = useAdminData()
   const [users, setUsers] = useState(() => (USE_MOCK ? initialAdminUsers : []))
 
   // Sync real users from authoritative APIs (Management Service GET /api/users)

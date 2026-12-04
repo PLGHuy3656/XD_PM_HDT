@@ -11,7 +11,6 @@ import {
 } from '../../../components/features/technician/devices/devicesMockData.js'
 
 import {
-  environmentSummary as mockEnvSummary,
   environmentZones as mockEnvZones,
 } from '../../../components/features/technician/environment/environmentMockData.js'
 

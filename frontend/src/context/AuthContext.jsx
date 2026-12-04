@@ -66,7 +66,7 @@ export function AuthProvider({ children }) {
         await unregisterBrowserPushOnLogout()
         await authApi.logout()
       }
-    } catch (_) {
+    } catch {
       // Best-effort server revocation
     }
     setUser(null)
