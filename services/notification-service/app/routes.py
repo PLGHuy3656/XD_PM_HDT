@@ -24,65 +24,6 @@ from app.schemas import (
 
 router = APIRouter(prefix="/api/notifications", tags=["Notifications"])
 websocket_router = APIRouter()
-internal_router = APIRouter(prefix="/internal/v1", tags=["Internal"])
-
-
-@internal_router.get("/analytics/alerts-snapshot")
-def get_analytics_alerts_snapshot(
-    limit: int = Query(100, ge=1, le=500),
-    x_internal_service_key: str | None = Header(default=None, alias="X-Internal-Service-Key"),
-):
-    import hmac
-    from app.database import get_connection
-
-    expected = (settings.internal_service_token or "").strip()
-    if not expected:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Internal service token is not configured",
-        )
-    if not x_internal_service_key or not hmac.compare_digest(x_internal_service_key, expected):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid X-Internal-Service-Key",
-        )
-
-    items = []
-    with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT DISTINCT ON (event_id)
-                    event_id,
-                    category,
-                    data,
-                    created_at
-                FROM notifications
-                ORDER BY event_id, created_at DESC
-                LIMIT %s;
-                """,
-                (limit,),
-            )
-            for event_id, category, data, created_at in cur.fetchall():
-                payload = data if isinstance(data, dict) else {}
-                farm_id = payload.get("farm_id") or payload.get("farmId")
-                if not farm_id:
-                    continue
-                zone_id = payload.get("zone_id") or payload.get("zoneId") or "GLOBAL"
-                sev = payload.get("severity")
-                if not sev:
-                    cat = str(category or "").lower()
-                    sev = "CRITICAL" if cat == "danger" else ("MEDIUM" if cat == "warning" else "LOW")
-                items.append(
-                    {
-                        "event_fingerprint": str(event_id),
-                        "farm_id": str(farm_id),
-                        "zone_id": str(zone_id),
-                        "severity": str(sev).upper(),
-                        "recorded_at": created_at.isoformat(),
-                    }
-                )
-    return {"items": items}
 
 
 @router.get("/push/vapid-public-key")
