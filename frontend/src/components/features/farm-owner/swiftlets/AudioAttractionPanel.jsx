@@ -73,10 +73,12 @@ function AudioAttractionPanel() {
           <span>
             Nguồn phát:{' '}
             {isPlaying
-              ? ch.sourceType === 'WAV_FILE'
-                ? `File mẫu cục bộ (${meta.wavUrl})`
-                : 'Bộ tổng hợp âm thanh mẫu Web Audio API (Local Synth Demo)'
-              : 'Đang dừng · Chưa kết nối relay phần cứng (IoTSpeakerController: Stub)'}
+              ? ch.sourceType === 'MP3_FILE'
+                ? `File MP3 dụ yến cục bộ (${meta.audioUrl} · Loop)`
+                : ch.sourceType === 'WAV_FILE'
+                  ? `File WAV mẫu cục bộ (${meta.wavUrl} · Loop)`
+                  : 'Bộ tổng hợp âm thanh mẫu Web Audio API (Local Synth Fallback)'
+              : 'Đang dừng · Phát trực tiếp trên trình duyệt (chưa kích hoạt loa phần cứng ESP32)'}
           </span>
         </div>
 
