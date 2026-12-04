@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import Select from '../../../ui/Select'
 import { userRoleLabels } from './usersMockData'
 
@@ -10,25 +10,12 @@ const roleOptions = Object.entries(userRoleLabels).map(
 )
 
 function UserEditModal({ user, onClose, onSave }) {
-  const [form, setForm] = useState({
-    name: '',
-    email: '',
-    phone: '',
-    role: 'FARM_OWNER',
-  })
-
-  useEffect(() => {
-    if (!user) return
-
-    setForm({
-      name: user.name,
-      email: user.email,
-      phone: user.phone,
-      role: user.role,
-    })
-  }, [user])
-
-  if (!user) return null
+  const [form, setForm] = useState(() => ({
+    name: user.name,
+    email: user.email,
+    phone: user.phone,
+    role: user.role,
+  }))
 
   function handleChange(event) {
     const { name, value } = event.target

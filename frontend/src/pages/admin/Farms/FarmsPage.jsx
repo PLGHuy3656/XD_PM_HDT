@@ -400,25 +400,31 @@ function FarmsPage() {
           </div>
         )}
 
-        <FarmEditModal
-          farm={editingFarm}
-          onClose={() =>
-            setEditingFarmId(null)
-          }
-          onSave={handleSaveFarm}
-        />
+        {editingFarm && (
+          <FarmEditModal
+            key={JSON.stringify([editingFarm.id, editingFarm.name, editingFarm.address, editingFarm.status])}
+            farm={editingFarm}
+            onClose={() =>
+              setEditingFarmId(null)
+            }
+            onSave={handleSaveFarm}
+          />
+        )}
 
-        <TechnicianAssignmentModal
-          farm={assignmentFarm}
-          technicians={technicians}
-          farms={farms}
-          onClose={() =>
-            setAssignmentFarmId(null)
-          }
-          onConfirm={
-            handleAssignTechnician
-          }
-        />
+        {assignmentFarm && (
+          <TechnicianAssignmentModal
+            key={JSON.stringify([assignmentFarm.id, assignmentFarm.technician?.id])}
+            farm={assignmentFarm}
+            technicians={technicians}
+            farms={farms}
+            onClose={() =>
+              setAssignmentFarmId(null)
+            }
+            onConfirm={
+              handleAssignTechnician
+            }
+          />
+        )}
       </div>
     </AppLayout>
   )

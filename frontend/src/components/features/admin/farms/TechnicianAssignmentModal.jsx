@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 
 function TechnicianAssignmentModal({
   farm,
@@ -7,16 +7,9 @@ function TechnicianAssignmentModal({
   onClose,
   onConfirm,
 }) {
-  const [selectedTechnicianId, setSelectedTechnicianId] =
-    useState('')
-
-  useEffect(() => {
-    if (!farm) return
-
-    setSelectedTechnicianId(
-      farm.technician?.id || '',
-    )
-  }, [farm])
+  const [selectedTechnicianId, setSelectedTechnicianId] = useState(
+    () => farm.technician?.id || '',
+  )
 
   const technicianFarmCounts = useMemo(() => {
     return farms.reduce((counts, currentFarm) => {
@@ -31,8 +24,6 @@ function TechnicianAssignmentModal({
       }
     }, {})
   }, [farms])
-
-  if (!farm) return null
 
   const selectedTechnician = technicians.find(
     (technician) =>

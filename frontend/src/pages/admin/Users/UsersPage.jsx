@@ -414,11 +414,14 @@ function UsersPage() {
           }
         />
 
-        <UserEditModal
-          user={editingUser}
-          onClose={() => setEditingUserId(null)}
-          onSave={handleSaveUser}
-        />
+        {editingUser && (
+          <UserEditModal
+            key={JSON.stringify([editingUser.id, editingUser.name, editingUser.email, editingUser.phone, editingUser.role])}
+            user={editingUser}
+            onClose={() => setEditingUserId(null)}
+            onSave={handleSaveUser}
+          />
+        )}
 
         <UserStatusModal
           user={statusUser}
