@@ -29,7 +29,9 @@ export function useTechnicianData(overrideTechId = null) {
     technicianId && technicianId === user?.id ? getActiveFarm(user.id)?.farmId || null : null,
   )
   const [devices, setDevices] = useState([])
-  const [zones, setZones] = useState([])
+  const [loadedZones, setZones] = useState([])
+  const mockFarm = USE_MOCK ? farms.find((farm) => farm.id === selectedFarmId) || farms[0] : null
+  const zones = USE_MOCK ? mockFarm?.zones || [] : loadedZones
   const [alerts, setAlerts] = useState([])
   const [telemetry, setTelemetry] = useState(null)
   const [alertsError, setAlertsError] = useState(null)
@@ -95,24 +97,7 @@ export function useTechnicianData(overrideTechId = null) {
 
   // 2. Cascade device, zone, alert, and telemetry loading when selectedFarmId changes
   useEffect(() => {
-    if (USE_MOCK) {
-      const mockFarms = getMockTechFarms()
-      const currentFarm = mockFarms.find((f) => f.id === selectedFarmId) || mockFarms[0]
-      setZones(currentFarm?.zones || [])
-      return
-    }
-
-    // Immediately clear stale state from previous farm
-    setDevices([])
-    setZones([])
-    setAlerts([])
-    setTelemetry(null)
-    setAlertsError(null)
-    setTelemetryError(null)
-
-    if (!selectedFarmId || !technicianId) {
-      return
-    }
+    if (USE_MOCK) return undefined
 
     let isMounted = true
     const controller = new AbortController()
@@ -176,7 +161,16 @@ export function useTechnicianData(overrideTechId = null) {
       }
     }
 
-    loadFarmContext()
+    queueMicrotask(() => {
+      if (!isMounted) return
+      setDevices([])
+      setZones([])
+      setAlerts([])
+      setTelemetry(null)
+      setAlertsError(null)
+      setTelemetryError(null)
+      if (selectedFarmId && technicianId) void loadFarmContext()
+    })
 
     return () => {
       isMounted = false
@@ -186,7 +180,9 @@ export function useTechnicianData(overrideTechId = null) {
 
   useEffect(() => {
     const controller = new AbortController()
-    fetchTechData(controller.signal)
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) void fetchTechData(controller.signal)
+    })
 
     return () => {
       controller.abort()

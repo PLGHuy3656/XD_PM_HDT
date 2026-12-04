@@ -82,20 +82,17 @@ function mapDetectionToHtmlBox(det, frameW, frameH, idx) {
 }
 
 function DetectionOverlay({ detection, width, height, className }) {
+  if (!detection) return <div className={className} aria-label="Khung nhận diện AI" />
+  return <DetectionTrails detection={detection} width={width} height={height} className={className} />
+}
+
+function DetectionTrails({ detection, width, height, className }) {
   const trailsMapRef = useRef(new Map())
   const lastNonEmptyRef = useRef({ boxes: [], ts: 0 })
   const lastFrameIdRef = useRef(0)
   const [overlayState, setOverlayState] = useState({ boxes: [], trails: [] })
 
   useEffect(() => {
-    if (!detection) {
-      trailsMapRef.current.clear()
-      lastNonEmptyRef.current = { boxes: [], ts: 0 }
-      lastFrameIdRef.current = 0
-      setOverlayState({ boxes: [], trails: [] })
-      return
-    }
-
     const fid = Number(detection.frameId ?? 0)
     if (fid > 2 && fid < lastFrameIdRef.current && lastFrameIdRef.current - fid <= 5) {
       return
@@ -163,7 +160,11 @@ function DetectionOverlay({ detection, width, height, className }) {
       }
     }
 
-    setOverlayState({ boxes, trails: nextTrails })
+    let cancelled = false
+    queueMicrotask(() => {
+      if (!cancelled) setOverlayState({ boxes, trails: nextTrails })
+    })
+    return () => { cancelled = true }
   }, [detection, width, height])
 
   return (

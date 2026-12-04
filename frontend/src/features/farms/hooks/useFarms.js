@@ -82,7 +82,9 @@ export function useFarms() {
 
   useEffect(() => {
     const controller = new AbortController()
-    fetchFarms(controller.signal)
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) void fetchFarms(controller.signal)
+    })
 
     return () => {
       controller.abort()

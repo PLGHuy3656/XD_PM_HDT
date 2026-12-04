@@ -140,10 +140,7 @@ export function useCameraAiRuntime(cameraId) {
     ['SAMPLE_15S', 'DEMO_VIDEO'].includes(currentStatus?.sourceMode)
 
   useEffect(() => {
-    if (!isServerVideoRunning || !cameraId) {
-      releaseFramePreview()
-      return undefined
-    }
+    if (!isServerVideoRunning || !cameraId) return undefined
     let cancelled = false
     const abortCtrl = new AbortController()
 
@@ -182,6 +179,7 @@ export function useCameraAiRuntime(cameraId) {
       abortCtrl.abort()
       clearInterval(intervalId)
       frameInFlightRef.current = false
+      releaseFramePreview()
     }
   }, [cameraId, isServerVideoRunning, releaseFramePreview])
 
@@ -429,7 +427,7 @@ export function useCameraAiRuntime(cameraId) {
     webcam,
     upload,
     strictFilter,
-    framePreviewUrl,
+    framePreviewUrl: isServerVideoRunning ? framePreviewUrl : null,
     activePredatorAlert,
     actionError,
     startSample15s,

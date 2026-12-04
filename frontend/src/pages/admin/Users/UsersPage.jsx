@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import AppLayout from '../../../components/layout/AppLayout'
 import Select from '../../../components/ui/Select'
 import UserTable from '../../../components/features/admin/users/UserTable'
@@ -70,11 +70,11 @@ function UsersPage() {
   const [users, setUsers] = useState(() => (USE_MOCK ? initialAdminUsers : []))
 
   // Sync real users from authoritative APIs (Management Service GET /api/users)
-  useEffect(() => {
-    if (realUsers && realUsers.length > 0) {
-      setUsers(realUsers)
-    }
-  }, [realUsers])
+  const [previousUsers, setPreviousUsers] = useState(realUsers)
+  if (previousUsers !== realUsers) {
+    setPreviousUsers(realUsers)
+    if (realUsers?.length) setUsers(realUsers)
+  }
 
   const [searchTerm, setSearchTerm] = useState('')
   const [roleFilter, setRoleFilter] = useState('ALL')
