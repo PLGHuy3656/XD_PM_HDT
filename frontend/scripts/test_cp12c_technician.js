@@ -25,7 +25,6 @@ import {
   normalizeAssignedFarm,
   normalizeTechDevice,
   normalizeTechStats,
-  normalizeTechAlert,
 } from '../src/features/technicians/adapters/technicianAdapter.js'
 import { normalizeZone } from '../src/features/farms/adapters/farmAdapter.js'
 
@@ -55,7 +54,6 @@ async function runTests() {
   const UNASSIGNED_FARM_ID = 'f8fc4fa7-0d27-4e0b-89c0-e676e0e73469'
   const OTHER_TECH_ID = '00000000-0000-0000-0000-000000000099'
 
-  let token = null
   let technicianId = null
 
   // 1. Live Authentication Handshake
@@ -64,7 +62,7 @@ async function runTests() {
       email: TECH_EMAIL,
       password: TECH_PASSWORD,
     })
-    token = loginResult.access_token
+    const token = loginResult.access_token
     technicianId = loginResult.user?.id
     setAuthToken(token)
 

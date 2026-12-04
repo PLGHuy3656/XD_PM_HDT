@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 import json
 import logging
 import threading
+import time
 from typing import Any, Deque, Dict, List, Optional
 
 from app.config import settings
@@ -162,7 +163,7 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
     def __init__(
         self,
         max_events: int = 500,
-        max_count_history: int = 100,
+        max_count_history: int = 500,
         count_repository: Optional[CountUpdateRepository] = None,
         event_repository: Optional[AIEventRepository] = None,
         redis_client: Any = None,
@@ -208,8 +209,21 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
         self._status_templates: Dict[str, CameraRuntimeStatus] = {}
         self._recent_events: Deque[AIEvent] = deque()
         self._events_by_id: Dict[str, AIEvent] = {}
+        self._session_started_us: Dict[str, int] = {}  # INT02: per-camera session boundary
+        self._camera_session_context: Dict[str, tuple[Optional[str], str]] = {}
         self.count_persistence_failures: int = 0
         self.event_persistence_failures: int = 0
+
+    def set_camera_session_context(
+        self, camera_id: str, session_id: Optional[str], source_mode: str = "CONFIGURED"
+    ) -> None:
+        """Associates active session_id and source_mode with a camera for durable writes."""
+        with self._lock:
+            self._camera_session_context[camera_id] = (session_id, source_mode)
+
+    def clear_camera_session_context(self, camera_id: str) -> None:
+        with self._lock:
+            self._camera_session_context.pop(camera_id, None)
 
     @property
     def redis_enabled(self) -> bool:
@@ -407,7 +421,16 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
         """
         if self._count_repository is not None:
             try:
-                self._count_repository.save(update)
+                with self._lock:
+                    sess_id, src_mode = self._camera_session_context.get(
+                        update.cameraId, (None, "CONFIGURED")
+                    )
+                try:
+                    self._count_repository.save(
+                        update, session_id=sess_id, source_mode=src_mode
+                    )
+                except TypeError:
+                    self._count_repository.save(update)
             except Exception as exc:
                 with self._lock:
                     self.count_persistence_failures += 1
@@ -449,7 +472,17 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
         """
         if self._event_repository is not None:
             try:
-                self._event_repository.save(event)
+                with self._lock:
+                    sess_id, src_mode = self._camera_session_context.get(
+                        event.cameraId, (None, "CONFIGURED")
+                    )
+                eff_mode = getattr(event, "sourceMode", None) or src_mode
+                try:
+                    self._event_repository.save(
+                        event, session_id=sess_id, source_mode=eff_mode
+                    )
+                except TypeError:
+                    self._event_repository.save(event)
             except Exception as exc:
                 with self._lock:
                     self.event_persistence_failures += 1
@@ -483,9 +516,27 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
     # ------------------------------------------------------------------
     # Read / query methods
     # ------------------------------------------------------------------
+    def mark_session_start(self, camera_id: str) -> None:
+        """INT02: results recorded before this instant belong to a previous session and are never
+        returned as 'latest' for the new one (history is kept untouched)."""
+        with self._lock:
+            self._session_started_us[camera_id] = int(time.time() * 1_000_000)
+
+    def _before_session(self, camera_id: str, iso_value: Optional[str]) -> bool:
+        started = self._session_started_us.get(camera_id)
+        if started is None or not iso_value:
+            return False
+        try:
+            return self._iso_to_epoch_us(iso_value) < started
+        except Exception:
+            return True
+
     def get_latest_detection(self, camera_id: str) -> Optional[DetectionResult]:
         with self._lock:
-            return self._latest_detections.get(camera_id)
+            latest = self._latest_detections.get(camera_id)
+        if latest is not None and self._before_session(camera_id, getattr(latest, "capturedAt", None)):
+            return None
+        return latest
 
     def get_latest_summary(self, camera_id: str) -> Optional[dict[str, Any]]:
         """Returns the bounded `ai:latest:{cameraId}` summary dict from Redis if valid."""
@@ -521,6 +572,12 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
             return None
 
     def get_latest_count(self, camera_id: str) -> Optional[CountUpdate]:
+        latest = self._get_latest_count_unfiltered(camera_id)
+        if latest is not None and self._before_session(camera_id, latest.recordedAt):
+            return None
+        return latest
+
+    def _get_latest_count_unfiltered(self, camera_id: str) -> Optional[CountUpdate]:
         """Returns latest CountUpdate from Redis `ai:latest:{cameraId}`, falling back to PostgreSQL on miss/corrupt."""
         if self._redis_enabled:
             key = ai_latest_key(camera_id)
@@ -586,17 +643,32 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
         limit: int = 100,
         start_time: Optional[datetime | str] = None,
         end_time: Optional[datetime | str] = None,
+        include_demo: bool = True,
     ) -> List[CountUpdate]:
         if self._count_repository is not None:
             try:
                 if start_time is not None and end_time is not None:
-                    return self._count_repository.list_by_time_range(
-                        camera_id=camera_id,
-                        start_time=start_time,
-                        end_time=end_time,
-                        limit=limit,
+                    try:
+                        return self._count_repository.list_by_time_range(
+                            camera_id=camera_id,
+                            start_time=start_time,
+                            end_time=end_time,
+                            limit=limit,
+                            include_demo=include_demo,
+                        )
+                    except TypeError:
+                        return self._count_repository.list_by_time_range(
+                            camera_id=camera_id,
+                            start_time=start_time,
+                            end_time=end_time,
+                            limit=limit,
+                        )
+                try:
+                    return self._count_repository.list_by_camera(
+                        camera_id=camera_id, limit=limit, include_demo=include_demo
                     )
-                return self._count_repository.list_by_camera(camera_id=camera_id, limit=limit)
+                except TypeError:
+                    return self._count_repository.list_by_camera(camera_id=camera_id, limit=limit)
             except Exception as exc:
                 logger.warning(
                     "[AI COUNT QUERY WARNING] Failed to list CountUpdate history for camera='%s': %s",
@@ -606,15 +678,23 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
         latest = self.get_latest_count(camera_id)
         return [latest] if latest is not None else []
 
-    def get_count_history(self, camera_id: str, limit: int = 20) -> List[CountUpdate]:
+    def get_count_history(
+        self, camera_id: str, limit: int = 20, include_demo: bool = True
+    ) -> List[CountUpdate]:
         """Return recent CountUpdate items for a camera ordered newest-first."""
         if limit <= 0:
             raise ValueError("limit must be > 0")
+        if not include_demo and self._count_repository is not None:
+            return self.list_count_updates(
+                camera_id=camera_id, limit=limit, include_demo=False
+            )
         with self._lock:
             history = self._count_history.get(camera_id)
             if history:
                 return list(reversed(history))[:limit]
-        return self.list_count_updates(camera_id=camera_id, limit=limit)
+        return self.list_count_updates(
+            camera_id=camera_id, limit=limit, include_demo=include_demo
+        )
 
     def get_camera_status(self, camera_id: str) -> Optional[CameraRuntimeStatus]:
         """Returns live CameraRuntimeStatus from Redis `ai:runtime:{cameraId}`.
@@ -710,32 +790,40 @@ class InMemoryAIRuntimeStateStore(BaseRuntimeSink):
         """Return recent AIEvent records ordered newest-first."""
         if limit <= 0:
             raise ValueError("limit must be > 0")
+        repo_items: List[AIEvent] = []
         if self._event_repository is not None:
             try:
                 if start_time is not None and end_time is not None:
-                    return self._event_repository.list_by_time_range(
+                    repo_items = self._event_repository.list_by_time_range(
                         start_time=start_time,
                         end_time=end_time,
                         camera_id=camera_id,
                         limit=limit,
                     )
-                return self._event_repository.list_recent(
-                    camera_id=camera_id,
-                    farm_id=farm_id,
-                    limit=limit,
-                )
+                else:
+                    repo_items = self._event_repository.list_recent(
+                        camera_id=camera_id,
+                        farm_id=farm_id,
+                        limit=limit,
+                    )
             except Exception as exc:
                 logger.warning(
                     "[AI EVENT QUERY WARNING] Failed to list AIEvent history: %s",
                     exc,
                 )
         with self._lock:
-            items = list(reversed(self._recent_events))
+            mem_items = list(reversed(self._recent_events))
             if camera_id is not None:
-                items = [e for e in items if e.cameraId == camera_id]
+                mem_items = [e for e in mem_items if e.cameraId == camera_id]
             if farm_id is not None:
-                items = [e for e in items if e.farmId == farm_id]
-            return items[:limit]
+                mem_items = [e for e in mem_items if e.farmId == farm_id]
+
+        if not repo_items:
+            return mem_items[:limit]
+        seen = {e.eventId for e in mem_items}
+        combined = [*mem_items, *(e for e in repo_items if e.eventId not in seen)]
+        combined.sort(key=lambda e: e.detectedAt, reverse=True)
+        return combined[:limit]
 
     def get_event(self, event_id: str) -> Optional[AIEvent]:
         if self._event_repository is not None:

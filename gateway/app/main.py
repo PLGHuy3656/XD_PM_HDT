@@ -1,5 +1,6 @@
 """SwiftletCare API Gateway Application Entrypoint (CP11 Phase 1 & CP11.3)."""
 import logging
+import re
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
 
@@ -21,6 +22,25 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("gateway.main")
+
+
+class RedactTokenQueryFilter(logging.Filter):
+    """INT05-R4: browser <img>/WebSocket endpoints accept ?token=<JWT>; never let it reach the logs."""
+
+    _pattern = re.compile(r"(token=)[^&\s\"']+", re.IGNORECASE)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:
+            return True
+        if "token=" in message.lower():
+            record.msg, record.args = self._pattern.sub(r"\1[REDACTED]", message), ()
+        return True
+
+
+for _name in ("uvicorn.access", "uvicorn.error", "uvicorn"):
+    logging.getLogger(_name).addFilter(RedactTokenQueryFilter())
 
 # FastAPI >=0.157 _IncludedRouter compatibility for prometheus-fastapi-instrumentator 7.x
 _orig_get_route_name = getattr(pfi_routing, "_orig_get_route_name", pfi_routing._get_route_name)

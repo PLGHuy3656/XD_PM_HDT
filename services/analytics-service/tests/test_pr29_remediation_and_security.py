@@ -174,7 +174,15 @@ class TestSecurityAndFailClosed:
 
 
 class TestConfigMigrationsAndUnifiedApp:
-    def test_config_defaults_and_compose_env_assembly(self):
+    def test_config_defaults_and_compose_env_assembly(self, monkeypatch):
+        for name in (
+            "DATABASE_URL", "ANALYTICS_DATABASE_URL", "ANALYTICS_SERVICE_TOKEN",
+            "AI_INGEST_TOKEN", "RABBITMQ_URL", "RABBITMQ_HOST", "RABBITMQ_USER",
+            "RABBITMQ_PASSWORD", "RABBITMQ_PASS", "RABBITMQ_PORT", "RABBITMQ_ENABLED",
+            "EVENT_EXCHANGE", "SERVICE_PORT", "ANALYTICS_SERVICE_PORT",
+            "ANALYTICS_TELEMETRY_SOURCE",
+        ):
+            monkeypatch.delenv(name, raising=False)
         fresh = Settings(_env_file=None)
         assert fresh.database_url == ""
         assert fresh.analytics_service_token == ""

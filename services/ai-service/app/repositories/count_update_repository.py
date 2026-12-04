@@ -14,6 +14,10 @@ from app.ports.metadata_resolver import (
     CameraMetadataResolver,
     default_camera_metadata_resolver,
 )
+from app.repositories.camera_session_repository import (
+    is_demo_source_mode,
+    normalize_source_mode,
+)
 from app.schemas.canonical import CountUpdate, epoch_to_iso8601_utc
 
 logger = logging.getLogger("ai_service.repository.count_update")
@@ -82,28 +86,43 @@ class InMemoryCountUpdateRepository:
     """In-memory implementation of CountUpdateRepository for isolated unit tests."""
 
     def __init__(self) -> None:
-        self._records: List[CountUpdate] = []
+        self._records: List[tuple[CountUpdate, bool]] = []
 
-    def save(self, update: CountUpdate) -> str:
-        self._records.append(update)
+    def save(
+        self,
+        update: CountUpdate,
+        *,
+        session_id: Optional[str] = None,
+        source_mode: Optional[str] = None,
+        is_demo: Optional[bool] = None,
+    ) -> str:
+        eff_mode = normalize_source_mode(source_mode)
+        eff_demo = is_demo_source_mode(eff_mode) if is_demo is None else bool(is_demo)
+        self._records.append((update, eff_demo))
         return str(uuid.uuid4())
 
-    def get_latest_by_camera(self, camera_id: str) -> Optional[CountUpdate]:
-        items = self.list_by_camera(camera_id, limit=1)
+    def get_latest_by_camera(self, camera_id: str, include_demo: bool = True) -> Optional[CountUpdate]:
+        items = self.list_by_camera(camera_id, limit=1, include_demo=include_demo)
         return items[0] if items else None
 
-    def list_by_camera(self, camera_id: str, limit: int = 100) -> List[CountUpdate]:
-        items = [r for r in self._records if r.cameraId == camera_id]
+    def list_by_camera(
+        self, camera_id: str, limit: int = 100, include_demo: bool = True
+    ) -> List[CountUpdate]:
+        items = [r for r, demo in self._records if r.cameraId == camera_id and (include_demo or not demo)]
         items.sort(key=lambda r: _parse_iso_to_utc(r.recordedAt), reverse=True)
         return items[:limit]
 
-    def list_by_farm(self, farm_id: str, limit: int = 100) -> List[CountUpdate]:
-        items = [r for r in self._records if r.farmId == farm_id]
+    def list_by_farm(
+        self, farm_id: str, limit: int = 100, include_demo: bool = True
+    ) -> List[CountUpdate]:
+        items = [r for r, demo in self._records if r.farmId == farm_id and (include_demo or not demo)]
         items.sort(key=lambda r: _parse_iso_to_utc(r.recordedAt), reverse=True)
         return items[:limit]
 
-    def list_by_zone(self, zone_id: str, limit: int = 100) -> List[CountUpdate]:
-        items = [r for r in self._records if r.zoneId == zone_id]
+    def list_by_zone(
+        self, zone_id: str, limit: int = 100, include_demo: bool = True
+    ) -> List[CountUpdate]:
+        items = [r for r, demo in self._records if r.zoneId == zone_id and (include_demo or not demo)]
         items.sort(key=lambda r: _parse_iso_to_utc(r.recordedAt), reverse=True)
         return items[:limit]
 
@@ -113,17 +132,22 @@ class InMemoryCountUpdateRepository:
         start_time: datetime | str,
         end_time: datetime | str,
         limit: int = 500,
+        include_demo: bool = True,
     ) -> List[CountUpdate]:
         s_dt = _parse_iso_to_utc(start_time)
         e_dt = _parse_iso_to_utc(end_time)
         items = [
             r
-            for r in self._records
+            for r, demo in self._records
             if r.cameraId == camera_id
             and s_dt <= _parse_iso_to_utc(r.recordedAt) <= e_dt
+            and (include_demo or not demo)
         ]
         items.sort(key=lambda r: _parse_iso_to_utc(r.recordedAt), reverse=True)
         return items[:limit]
+
+    def list_camera_ids(self, include_demo: bool = True) -> List[str]:
+        return sorted({r.cameraId for r, demo in self._records if include_demo or not demo})
 
     def clear(self) -> None:
         self._records.clear()
@@ -159,34 +183,51 @@ class PostgreSQLCountUpdateRepository:
             deltaExit=int(row["delta_exit"]),
         )
 
-    def save(self, update: CountUpdate) -> str:
+    def save(
+        self,
+        update: CountUpdate,
+        *,
+        session_id: Optional[str] = None,
+        source_mode: Optional[str] = None,
+        is_demo: Optional[bool] = None,
+    ) -> str:
         row_id = str(uuid.uuid4())
         farm_id = update.farmId or self._metadata_resolver.resolve_farm_id(update.cameraId)
         zone_id = update.zoneId or self._metadata_resolver.resolve_zone_id(update.cameraId)
         recorded_at_dt = _parse_iso_to_utc(update.recordedAt)
         window_started_dt = _parse_iso_to_utc(update.windowStartedAt)
+        eff_mode = normalize_source_mode(source_mode)
+        eff_demo = is_demo_source_mode(eff_mode) if is_demo is None else bool(is_demo)
 
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     INSERT INTO ai_count_updates (
-                        id, camera_id, farm_id, zone_id, frame_id,
+                        id, camera_id, farm_id, zone_id,
+                        session_id, source_mode, is_demo,
+                        frame_id,
                         entry_count, exit_count, net_change,
                         delta_entry, delta_exit,
                         window_started_at, recorded_at
                     ) VALUES (
-                        %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s,
+                        %s, %s, %s,
+                        %s,
                         %s, %s, %s,
                         %s, %s,
                         %s, %s
                     )
+                    ON CONFLICT (camera_id, window_started_at, frame_id, recorded_at) DO NOTHING
                     """,
                     (
                         row_id,
                         update.cameraId,
                         farm_id,
                         zone_id,
+                        session_id,
+                        eff_mode,
+                        eff_demo,
                         update.frameId,
                         update.entryCount,
                         update.exitCount,
@@ -200,22 +241,25 @@ class PostgreSQLCountUpdateRepository:
             conn.commit()
         return row_id
 
-    def get_latest_by_camera(self, camera_id: str) -> Optional[CountUpdate]:
-        rows = self.list_by_camera(camera_id, limit=1)
+    def get_latest_by_camera(self, camera_id: str, include_demo: bool = True) -> Optional[CountUpdate]:
+        rows = self.list_by_camera(camera_id, limit=1, include_demo=include_demo)
         return rows[0] if rows else None
 
-    def list_by_camera(self, camera_id: str, limit: int = 100) -> List[CountUpdate]:
+    def list_by_camera(
+        self, camera_id: str, limit: int = 100, include_demo: bool = True
+    ) -> List[CountUpdate]:
+        demo_clause = "" if include_demo else " AND is_demo = FALSE"
         with self._connect() as conn:
             with conn.cursor(row_factory=dict_row) as cur:
                 cur.execute(
-                    """
+                    f"""
                     SELECT
                         id, camera_id, farm_id, zone_id, frame_id,
                         entry_count, exit_count, net_change,
                         delta_entry, delta_exit,
                         window_started_at, recorded_at, created_at
                     FROM ai_count_updates
-                    WHERE camera_id = %s
+                    WHERE camera_id = %s{demo_clause}
                     ORDER BY recorded_at DESC, created_at DESC, id DESC
                     LIMIT %s
                     """,
@@ -224,18 +268,21 @@ class PostgreSQLCountUpdateRepository:
                 rows = cur.fetchall()
         return [self._row_to_domain(r) for r in rows]
 
-    def list_by_farm(self, farm_id: str, limit: int = 100) -> List[CountUpdate]:
+    def list_by_farm(
+        self, farm_id: str, limit: int = 100, include_demo: bool = True
+    ) -> List[CountUpdate]:
+        demo_clause = "" if include_demo else " AND is_demo = FALSE"
         with self._connect() as conn:
             with conn.cursor(row_factory=dict_row) as cur:
                 cur.execute(
-                    """
+                    f"""
                     SELECT
                         id, camera_id, farm_id, zone_id, frame_id,
                         entry_count, exit_count, net_change,
                         delta_entry, delta_exit,
                         window_started_at, recorded_at, created_at
                     FROM ai_count_updates
-                    WHERE farm_id = %s
+                    WHERE farm_id = %s{demo_clause}
                     ORDER BY recorded_at DESC, created_at DESC, id DESC
                     LIMIT %s
                     """,
@@ -244,18 +291,21 @@ class PostgreSQLCountUpdateRepository:
                 rows = cur.fetchall()
         return [self._row_to_domain(r) for r in rows]
 
-    def list_by_zone(self, zone_id: str, limit: int = 100) -> List[CountUpdate]:
+    def list_by_zone(
+        self, zone_id: str, limit: int = 100, include_demo: bool = True
+    ) -> List[CountUpdate]:
+        demo_clause = "" if include_demo else " AND is_demo = FALSE"
         with self._connect() as conn:
             with conn.cursor(row_factory=dict_row) as cur:
                 cur.execute(
-                    """
+                    f"""
                     SELECT
                         id, camera_id, farm_id, zone_id, frame_id,
                         entry_count, exit_count, net_change,
                         delta_entry, delta_exit,
                         window_started_at, recorded_at, created_at
                     FROM ai_count_updates
-                    WHERE zone_id = %s
+                    WHERE zone_id = %s{demo_clause}
                     ORDER BY recorded_at DESC, created_at DESC, id DESC
                     LIMIT %s
                     """,
@@ -293,6 +343,15 @@ class PostgreSQLCountUpdateRepository:
                 )
                 rows = cur.fetchall()
         return [self._row_to_domain(r) for r in rows]
+
+    def list_camera_ids(self, include_demo: bool = True) -> List[str]:
+        demo_filter = "" if include_demo else "WHERE is_demo = FALSE"
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"SELECT DISTINCT camera_id FROM ai_count_updates {demo_filter} ORDER BY camera_id"
+                )
+                return [str(r[0]) for r in cur.fetchall()]
 
     def clear(self) -> None:
         with self._connect() as conn:

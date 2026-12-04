@@ -3,7 +3,7 @@ SwiftletCare CP9 — Analytics Data Pipeline Synchronization Runner.
 
 Executes decoupled ETL sync from operational databases to analytics_db:
 1. PG-01: Management Metadata Sync (farms, zones, devices -> dim_*)
-2. PG-02: IoT Telemetry Ingestion (telemetry_records -> fact_telemetry_hourly)
+2. PG-02: IoT Telemetry Ingestion (iot_telemetry_readings -> fact_telemetry_hourly)
 3. PG-03: AI Counts Sync (ai_count_updates -> stg_count_updates -> fact_bird_activity_hourly)
 4. PG-04: Operational Alerts Rollup (alerts -> fact_alerts_hourly)
 
@@ -294,19 +294,22 @@ class AnalyticsPipelineRunner:
             with ana_conn.cursor() as cur:
                 cur.execute("SELECT COALESCE(MAX(time_bucket), '1970-01-01'::timestamptz) FROM fact_telemetry_hourly;")
                 last_bucket: datetime = cur.fetchone()[0]
+                # IoT persistence stores device and farm, not a zone. Use the
+                # existing Analytics dimension mapping without crossing farm scope.
+                cur.execute("SELECT farm_id, device_id, zone_id FROM dim_devices WHERE zone_id IS NOT NULL")
+                zones = {(farm, device): zone for farm, device, zone in cur.fetchall()}
 
         lookback = last_bucket - timedelta(hours=2)
 
-        # 2. Query rollups from iot_db.telemetry_records
+        # 2. Query rollups from iot_db.iot_telemetry_readings
         with psycopg.connect(self.iot_db_url, connect_timeout=self.timeout_seconds, row_factory=dict_row) as iot_conn:
             with iot_conn.cursor() as cur:
                 cur.execute(
                     """
                     SELECT
                         farm_id,
-                        zone_id,
                         device_id,
-                        DATE_TRUNC('hour', recorded_at) AS time_bucket,
+                        DATE_TRUNC('hour', received_at) AS time_bucket,
                         AVG(temperature) AS avg_temperature,
                         MIN(temperature) AS min_temperature,
                         MAX(temperature) AS max_temperature,
@@ -317,9 +320,9 @@ class AnalyticsPipelineRunner:
                         AVG(lux) AS avg_lux,
                         AVG(audio_rms) AS avg_audio_rms,
                         COUNT(*) AS sample_count
-                    FROM telemetry_records
-                    WHERE recorded_at >= %s AND farm_id IS NOT NULL AND zone_id IS NOT NULL
-                    GROUP BY farm_id, zone_id, device_id, DATE_TRUNC('hour', recorded_at)
+                    FROM iot_telemetry_readings
+                    WHERE received_at >= %s AND farm_id IS NOT NULL
+                    GROUP BY farm_id, device_id, DATE_TRUNC('hour', received_at)
                     ORDER BY time_bucket ASC
                     LIMIT %s;
                     """,
@@ -334,6 +337,9 @@ class AnalyticsPipelineRunner:
         with psycopg.connect(self.analytics_db_url, connect_timeout=self.timeout_seconds) as ana_conn:
             with ana_conn.cursor() as cur:
                 for r in rollups:
+                    zone_id = zones.get((r["farm_id"], r["device_id"]))
+                    if zone_id is None:
+                        continue
                     has_gaps = r["sample_count"] < 10  # Flag partial interval
                     cur.execute(
                         """
@@ -366,7 +372,7 @@ class AnalyticsPipelineRunner:
                         """,
                         (
                             r["farm_id"],
-                            r["zone_id"],
+                            zone_id,
                             r["device_id"],
                             r["time_bucket"],
                             r["avg_temperature"],

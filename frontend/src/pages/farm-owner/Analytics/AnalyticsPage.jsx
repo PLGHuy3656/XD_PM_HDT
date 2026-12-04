@@ -16,8 +16,15 @@ import { USE_MOCK } from '../../../api/config.js'
 
 import './AnalyticsPage.css'
 
+const PERIOD_OPTIONS = [
+  { value: 'today', label: 'Hôm nay' },
+  { value: 'week', label: '7 ngày qua' },
+  { value: 'month', label: '30 ngày qua' },
+]
+
 function AnalyticsPage() {
   const [activeTab, setActiveTab] = useState('overview')
+  const [period, setPeriod] = useState('today')
 
   const {
     farms,
@@ -33,7 +40,7 @@ function AnalyticsPage() {
     error: analyticsError,
     unavailable,
     refetch: refetchAnalytics,
-  } = useAnalytics(selectedFarmId)
+  } = useAnalytics(selectedFarmId, period)
 
   return (
     <AppLayout>
@@ -45,24 +52,45 @@ function AnalyticsPage() {
             <h1>Phân tích</h1>
 
             <p>
-              Phân tích môi trường, hoạt động đàn chim, cảnh báo và hiệu quả vận
-              hành nhà yến.
+              Phân tích môi trường, hoạt động đàn chim (lượt vào/ra qua vạch AI),
+              cảnh báo và hiệu quả vận hành nhà yến.
             </p>
           </div>
 
-          <div className="analytics-farm-selector">
-            <span>Nhà yến</span>
+          <div className="analytics-controls-group">
+            <div className="analytics-farm-selector">
+              <span>Khoảng thời gian</span>
 
-            <EnvironmentSelect
-              value={selectedFarmId || ''}
-              onChange={setSelectedFarmId}
-              options={farms.map((farm) => ({
-                value: farm.id,
-                label: formatFarmOptionLabel(farm),
-              }))}
-            />
+              <EnvironmentSelect
+                value={period}
+                onChange={setPeriod}
+                options={PERIOD_OPTIONS}
+              />
+            </div>
+
+            <div className="analytics-farm-selector">
+              <span>Nhà yến</span>
+
+              <EnvironmentSelect
+                value={selectedFarmId || ''}
+                onChange={setSelectedFarmId}
+                options={farms.map((farm) => ({
+                  value: farm.id,
+                  label: formatFarmOptionLabel(farm),
+                }))}
+              />
+            </div>
           </div>
         </header>
+
+        <div className="analytics-provenance-banner" role="note">
+          <span>
+            <strong>Nguồn dữ liệu &amp; chỉ số:</strong> Số liệu chim yến là{' '}
+            <em>lượt chim vào/ra qua vạch (Line-crossing)</em> từ AI Service, không phải
+            tổng số lượng đàn tuyệt đối. Dữ liệu môi trường được tổng hợp từ IoT/Simulator
+            qua pipeline ETL.
+          </span>
+        </div>
 
         {farmsError && (
           <ErrorMessage title="Lỗi danh sách nhà yến" message={farmsError} />
@@ -106,6 +134,7 @@ function AnalyticsPage() {
                 density={analyticsData.zoneDensity}
                 climate={analyticsData.microClimateScores}
                 alerts={analyticsData.alertDistribution}
+                period={period}
               />
             )}
 
@@ -113,6 +142,9 @@ function AnalyticsPage() {
               <AnalyticsDetail
                 metrics={analyticsData.environmentMetrics}
                 periods={analyticsData.analyticsPeriods}
+                activePeriod={period}
+                onPeriodChange={setPeriod}
+                zones={analyticsData.microClimateScores}
                 comparison={analyticsData.environmentComparison}
                 birdTrend={analyticsData.birdTrendAnalytics}
                 correlation={analyticsData.returnRateCorrelation}

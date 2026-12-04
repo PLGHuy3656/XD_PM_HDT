@@ -1,6 +1,8 @@
-function YieldTrendChart({ data }) {
+function YieldTrendChart({ data = [] }) {
+  const safeData = Array.isArray(data) ? data : []
   const maxValue = Math.max(
-    ...data.map((item) => item.value),
+    1,
+    ...safeData.map((item) => Number(item.value ?? 0)),
   )
 
   return (
@@ -14,35 +16,44 @@ function YieldTrendChart({ data }) {
           <h2>Xu hướng sản lượng</h2>
 
           <p>
-            Sản lượng tổ yến ghi nhận theo từng tháng.
+            Sản lượng tổ yến ghi nhận theo từng tháng trong cơ sở dữ liệu phân tích.
           </p>
         </div>
 
         <span className="analytics-period-badge">
-          6 tháng
+          Theo tháng
         </span>
       </header>
 
-      <div className="yield-chart">
-        {data.map((item) => (
-          <article key={item.label}>
-            <strong>{item.value} kg</strong>
+      {safeData.length === 0 ? (
+        <p className="analytics-data-note">
+          Chưa có dữ liệu xu hướng sản lượng thu hoạch theo tháng cho nhà yến này.
+        </p>
+      ) : (
+        <div className="yield-chart">
+          {safeData.map((item) => {
+            const val = Number(item.value ?? 0)
+            return (
+              <article key={item.label}>
+                <strong>{val} kg</strong>
 
-            <div className="yield-chart-track">
-              <span
-                style={{
-                  height: `${Math.max(
-                    (item.value / maxValue) * 100,
-                    8,
-                  )}%`,
-                }}
-              />
-            </div>
+                <div className="yield-chart-track">
+                  <span
+                    style={{
+                      height: `${Math.max(
+                        (val / maxValue) * 100,
+                        8,
+                      )}%`,
+                    }}
+                  />
+                </div>
 
-            <small>{item.label}</small>
-          </article>
-        ))}
-      </div>
+                <small>{item.label}</small>
+              </article>
+            )
+          })}
+        </div>
+      )}
     </section>
   )
 }

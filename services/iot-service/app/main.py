@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
@@ -73,7 +74,35 @@ async def lifespan(app: FastAPI):
             command_timeout_sweeper(settings.command_timeout_sweep_interval_seconds)
         )
     app.state.command_timeout_sweeper = sweeper_task
+
+    # INT05-R3 FR-ALT-07: predator alarm automation (kill switch + allowlist are enforced inside the service)
+    alarm_task, alarm_consumer = None, None
+    if app.state.db_initialized:
+        from app.services.predator_alarm_service import get_predator_alarm_service
+
+        alarm_service = get_predator_alarm_service()
+
+        async def _alarm_off_sweeper() -> None:
+            while True:
+                try:
+                    await asyncio.to_thread(alarm_service.send_due_offs)
+                except Exception as exc:
+                    logger.error("[PREDATOR ALARM] OFF sweeper error: %s", exc)
+                await asyncio.sleep(1.0)
+
+        alarm_task = asyncio.create_task(_alarm_off_sweeper())
+        if os.getenv("RABBITMQ_ENABLED", "false").lower() == "true":
+            from app.services.predator_alarm_consumer import PredatorAlarmConsumer
+
+            alarm_consumer = PredatorAlarmConsumer(alarm_service)
+            alarm_consumer.start()
     yield
+    if alarm_consumer is not None:
+        alarm_consumer.stop()
+    if alarm_task is not None:
+        alarm_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await alarm_task
     if sweeper_task is not None:
         sweeper_task.cancel()
         with suppress(asyncio.CancelledError):

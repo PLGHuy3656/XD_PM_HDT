@@ -1,13 +1,16 @@
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useState,
 } from 'react'
 
 import { authApi, setAuthToken, setUnauthorizedHandler } from '../api'
 import { USE_MOCK } from '../api/config'
+import { clearActiveFarm } from '../features/farms/activeFarmStore.js'
+import {
+  clearForeignBrowserPushOnLogin,
+  unregisterBrowserPushOnLogout,
+} from '../features/notifications/fcmClient.js'
 import {
   MOCK_USERS,
   STORAGE_KEY_LEGACY_USER,
@@ -17,9 +20,7 @@ import {
   normalizeUser,
 } from './authUtils'
 
-export { hasRole, normalizeUser, MOCK_USERS }
-
-const AuthContext = createContext(null)
+import AuthContext from './AuthContext'
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => {
@@ -56,14 +57,18 @@ export function AuthProvider({ children }) {
   const logout = useCallback(async () => {
     try {
       if (!USE_MOCK) {
+        // INT03-R2: Unregister FCM token BEFORE revoking JWT so the previous user
+        // immediately stops receiving browser push on a shared Chrome profile.
+        await unregisterBrowserPushOnLogout()
         await authApi.logout()
       }
-    } catch (_) {
+    } catch {
       // Best-effort server revocation
     }
     setUser(null)
     setTokenState(null)
     setAuthToken(null)
+    clearActiveFarm()
     localStorage.removeItem(STORAGE_KEY_USER)
     localStorage.removeItem(STORAGE_KEY_LEGACY_USER)
     localStorage.removeItem(STORAGE_KEY_TOKEN)
@@ -137,6 +142,7 @@ export function AuthProvider({ children }) {
         name: normalizedEmail.split('@')[0],
       }
       const authenticatedUser = normalizeUser(rawUser)
+      await clearForeignBrowserPushOnLogin(authenticatedUser.id)
 
       setUser(authenticatedUser)
       setTokenState(accessToken)
@@ -197,12 +203,3 @@ export function AuthProvider({ children }) {
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
-export function useAuth() {
-  const context = useContext(AuthContext)
-  if (!context) {
-    throw new Error('useAuth must be used within AuthProvider')
-  }
-  return context
-}
-
-export default AuthContext

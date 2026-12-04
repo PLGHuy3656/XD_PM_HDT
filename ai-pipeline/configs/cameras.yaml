@@ -2,7 +2,7 @@
 cameras:
   # 1. Nguồn Video có sẵn trong repo (mặc định đã cấu hình sẵn)
   - camera_id: CAM-01
-    source: data/samples/10s.mp4
+    source: data/samples/15s.mp4
     source_type: video
     autostart: true              # Đặt true nếu muốn bật server là chạy luôn
     counting_line:

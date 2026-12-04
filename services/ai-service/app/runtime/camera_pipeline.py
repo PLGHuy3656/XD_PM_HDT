@@ -15,6 +15,8 @@ import uuid
 from collections import deque
 from typing import Callable, Deque, List, Optional
 
+import cv2
+
 log = logging.getLogger("swiftletcare.ai.camera_pipeline")
 
 from app.config import RuntimeCameraConfig
@@ -38,7 +40,7 @@ from swiftletcare_ai.postfilter import DetectionFilter
 from swiftletcare_ai.predator import PredatorMonitor
 from swiftletcare_ai.schemas import Detection as TV2Detection, FramePacket
 from swiftletcare_ai.snapshot import SnapshotStore, draw_detections
-from swiftletcare_ai.tracker import BaseTracker
+from swiftletcare_ai.tracker import BaseTracker, CentroidTracker
 from swiftletcare_ai.video_source import FrameSource, open_source
 
 
@@ -114,8 +116,60 @@ class CameraPipeline:
         # FPS rolling window (wall-clock or packet timestamp deltas)
         self._frame_times: Deque[float] = deque(maxlen=30)
 
+        # Secondary trackers: predators (rat/snake) + fast-moving swiftlet fallback when ByteTrack hasn't activated yet
+        self._predator_tracker = CentroidTracker(max_distance=0.22, max_missed=8)
+        self._swiftlet_fallback_tracker = CentroidTracker(max_distance=0.28, max_missed=6)
+        self._predator_absent_frames: dict[str, int] = {"rat": 0, "snake": 0}
+        self._predator_last_center: dict[int, tuple[float, float]] = {}
+
+        # Frigate-style MOG2 motion-assisted swiftlet detector for fixed CCTV/video cameras
+        # (disabled on handheld webcam push / LOCAL_CAMERA)
+        source_mode = str(getattr(camera_config, "source_mode", "") or "").upper()
+        self._motion_assist_enabled: bool = (
+            camera_config.source_type != "push" and source_mode != "LOCAL_CAMERA"
+        )
+        self._bg_subtractor = (
+            cv2.createBackgroundSubtractorMOG2(history=120, varThreshold=38, detectShadows=False)
+            if self._motion_assist_enabled
+            else None
+        )
+        self._motion_open_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        self._motion_close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
+        self._motion_frame_count: int = 0
+
+        # Display-only Track Hold (max 4 missed frames for confirmed tracks >= 2 hits).
+        # NEVER fed into PredatorMonitor or LineCounter to prevent false predator alerts / double counts.
+        self._display_track_memory: dict[int, dict] = {}
+        self._display_hold_max_missed: int = 4
+        self._display_hold_min_hits: int = 2
+
+        # INT05-B: Latest JPEG frame cache for authenticated frame preview (~12-15 FPS cap)
+        self._jpeg_lock = threading.Lock()
+        self._latest_jpeg: Optional[bytes] = None
+        self._last_jpeg_ts: float = 0.0
+        self._jpeg_min_interval: float = 1.0 / 15.0
+
         # Emit initial STARTING status
         self._emit_status()
+
+    def get_latest_jpeg(self) -> Optional[bytes]:
+        """Return the most recent JPEG-encoded frame bytes (thread-safe)."""
+        with self._jpeg_lock:
+            return self._latest_jpeg
+
+    def _update_latest_jpeg(self, frame) -> None:
+        now = time.monotonic()
+        if (now - self._last_jpeg_ts) < self._jpeg_min_interval:
+            return
+        try:
+            ok, encoded = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+            if ok:
+                jpeg_bytes = encoded.tobytes()
+                with self._jpeg_lock:
+                    self._latest_jpeg = jpeg_bytes
+                    self._last_jpeg_ts = now
+        except Exception:
+            pass
 
     @property
     def camera_id(self) -> str:
@@ -151,6 +205,8 @@ class CameraPipeline:
             updatedAt=updated_at or epoch_to_iso8601_utc(),
             errorCode=self._error_code,
             errorMessage=self._error_message,
+            sourceMode=getattr(self.camera_config, "source_mode", None),
+            sessionEnded="COMPLETED" if getattr(getattr(self.camera_config, "source", None), "completed", False) else None,
         )
 
     def _emit_status(self, updated_at: Optional[str] = None) -> CameraRuntimeStatus:
@@ -410,6 +466,38 @@ class CameraPipeline:
         swiftlets = [d for d in raw_detections if d.cls == "swiftlet"]
         others = [d for d in raw_detections if d.cls != "swiftlet"]
 
+        # 2b. Motion-assisted swiftlet detection (MOG2) on fixed CCTV/video cameras:
+        # Catches fast-moving, motion-blurred flying swiftlets across entrance doors that YOLO misses.
+        if self._bg_subtractor is not None:
+            import numpy as np
+
+            self._motion_frame_count += 1
+            fg = self._bg_subtractor.apply(cleaned_img)
+            if self._motion_frame_count > 8:
+                fg_ratio = float(np.count_nonzero(fg)) / float(max(1, h * w))
+                # Only use motion blobs on stationary scenes (skip if camera shakes or scene cuts)
+                if fg_ratio <= 0.32:
+                    fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, self._motion_open_kernel)
+                    fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, self._motion_close_kernel)
+                    cnts, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                    from app.runtime.detection_guard import compute_ios, compute_iou
+
+                    existing_boxes = [d.bbox for d in raw_detections]
+                    for c in cnts:
+                        area = cv2.contourArea(c)
+                        frac = area / float(max(1, h * w))
+                        if frac < 0.0020 or frac > 0.28:
+                            continue
+                        x, y, bw, bh = cv2.boundingRect(c)
+                        mbbox = [float(x), float(y), float(x + bw), float(y + bh)]
+                        if any(
+                            compute_iou(mbbox, eb) >= 0.25 or compute_ios(mbbox, eb) >= 0.50
+                            for eb in existing_boxes
+                        ):
+                            continue
+                        swiftlets.append(TV2Detection("swiftlet", 0.62, mbbox, None))
+                        existing_boxes.append(mbbox)
+
         # 3. Track swiftlets
         try:
             tracked_swiftlets = self.tracker.update(swiftlets, cleaned_img.shape) if swiftlets else []
@@ -425,12 +513,70 @@ class CameraPipeline:
             )
             raise
 
-        # 4. Update LineCounter
-        with self._count_lock:
-            crossings = self._counter.update(tracked_swiftlets, pkt.frame_id)
+        # 3b. Assign fallback trackIds to fast-moving swiftlets not yet activated by ByteTrack
+        # so both live UI and LineCounter can track rapid entrance crossings cleanly.
+        display_swiftlets: List[TV2Detection] = list(tracked_swiftlets)
+        unmatched_swiftlets: List[TV2Detection] = []
+        if swiftlets:
+            from app.runtime.detection_guard import compute_iou
 
-        # 5. Evaluate PredatorMonitor
-        fired_predators = self.predator_monitor.update(others, pkt.timestamp)
+            for det in swiftlets:
+                if not any(compute_iou(det.bbox, t.bbox) >= 0.45 for t in display_swiftlets):
+                    unmatched_swiftlets.append(det)
+
+        if unmatched_swiftlets:
+            for d in self._swiftlet_fallback_tracker.update(unmatched_swiftlets, cleaned_img.shape):
+                tid = (5000 + d.track_id) if d.track_id is not None else None
+                display_swiftlets.append(TV2Detection(d.cls, d.confidence, list(d.bbox), tid))
+        else:
+            self._swiftlet_fallback_tracker.update([], cleaned_img.shape)
+
+        # 4. Update LineCounter using real current-frame tracked swiftlets (NEVER held boxes)
+        with self._count_lock:
+            crossings = self._counter.update(display_swiftlets, pkt.frame_id)
+
+        # 4b. Track predators (rat/snake) with secondary tracker + Velocity Physics Guard:
+        # Ground predators (rat/snake) never fly mid-air at >6.5% frame_width per frame;
+        # fast-moving low/mid-conf predator boxes (<0.72) are motion-blurred flying birds.
+        tracked_others: List[TV2Detection] = []
+        valid_predators_for_monitor: List[TV2Detection] = []
+        if others:
+            max_ground_step = 0.065 * float(max(1, w))
+            for d in self._predator_tracker.update(others, cleaned_img.shape):
+                tid = (10000 + d.track_id) if d.track_id is not None else None
+                cx = 0.5 * (d.bbox[0] + d.bbox[2])
+                cy = 0.5 * (d.bbox[1] + d.bbox[3])
+                is_flying_bird = False
+                if tid is not None and tid in self._predator_last_center:
+                    px, py = self._predator_last_center[tid]
+                    speed = ((cx - px) ** 2 + (cy - py) ** 2) ** 0.5
+                    if speed > max_ground_step and float(d.confidence) < 0.72:
+                        is_flying_bird = True
+                if tid is not None:
+                    self._predator_last_center[tid] = (cx, cy)
+                if is_flying_bird:
+                    continue
+                pred_obj = TV2Detection(d.cls, d.confidence, list(d.bbox), tid)
+                tracked_others.append(pred_obj)
+                valid_predators_for_monitor.append(pred_obj)
+        else:
+            self._predator_tracker.update([], cleaned_img.shape)
+
+        # 5. Evaluate PredatorMonitor (reset cooldown if predator left frame for >= 5 frames)
+        present_predator_classes = {d.cls for d in valid_predators_for_monitor if d.cls in ("rat", "snake")}
+        for p_cls in ("rat", "snake"):
+            if p_cls in present_predator_classes:
+                self._predator_absent_frames[p_cls] = 0
+            else:
+                self._predator_absent_frames[p_cls] = self._predator_absent_frames.get(p_cls, 0) + 1
+                if self._predator_absent_frames[p_cls] >= 5:
+                    if hasattr(self.predator_monitor, "_last_fire"):
+                        self.predator_monitor._last_fire.pop(p_cls, None)
+
+        fired_predators = self.predator_monitor.update(valid_predators_for_monitor, pkt.timestamp)
+
+        # 5b. Cache latest JPEG frame for authenticated frame preview
+        self._update_latest_jpeg(cleaned_img)
 
         # 6. Update runtime metrics & lifecycle state (STARTING/DEGRADED -> ONLINE or ONLINE -> DEGRADED)
         self._processed_frames += 1
@@ -460,9 +606,47 @@ class CameraPipeline:
         if prev_status != self._status or self._processed_frames == 1:
             self._emit_status(updated_at=captured_at)
 
-        # 7. Produce & emit canonical DetectionResult
+        # 7. Produce & emit canonical DetectionResult with Display-only Track Hold
+        combined_detections = display_swiftlets + tracked_others
+
+        # Display-only Track Hold (max 4 missed frames for confirmed tracks with >= 2 hits):
+        # Keeps UI boxes smooth across brief motion-blur misses WITHOUT ever feeding
+        # held boxes into PredatorMonitor (Step 5) or LineCounter (Step 4).
+        live_track_ids = set()
+        for det in combined_detections:
+            if det.track_id is None:
+                continue
+            tid = int(det.track_id)
+            live_track_ids.add(tid)
+            prev = self._display_track_memory.get(tid)
+            hits = (prev["hits"] + 1) if prev is not None else 1
+            self._display_track_memory[tid] = {
+                "det": det,
+                "hits": hits,
+                "missed": 0,
+            }
+
+        held_detections: List[TV2Detection] = []
+        expired_tids: List[int] = []
+        for tid, entry in self._display_track_memory.items():
+            if tid in live_track_ids:
+                continue
+            entry["missed"] += 1
+            if entry["missed"] > self._display_hold_max_missed:
+                expired_tids.append(tid)
+            elif entry["hits"] >= self._display_hold_min_hits:
+                held_det: TV2Detection = entry["det"]
+                from app.runtime.detection_guard import compute_iou
+
+                if not any(compute_iou(held_det.bbox, live.bbox) >= 0.40 for live in combined_detections):
+                    held_detections.append(held_det)
+        for tid in expired_tids:
+            self._display_track_memory.pop(tid, None)
+
+        ui_detections = combined_detections + held_detections
+
         canonical_detections = [
-            self.adapt_detection(d) for d in (tracked_swiftlets + others)
+            self.adapt_detection(d) for d in ui_detections
         ]
         det_result = DetectionResult(
             cameraId=self.camera_id,
@@ -494,7 +678,7 @@ class CameraPipeline:
                 try:
                     annotated = draw_detections(
                         cleaned_img,
-                        tracked_swiftlets + others,
+                        tracked_swiftlets + (tracked_others if tracked_others else others),
                         line=(self._counter.a, self._counter.b),
                         counts=(self._counter.entry, self._counter.exit),
                     )
@@ -525,6 +709,7 @@ class CameraPipeline:
                     "confidence": pred_det.confidence,
                     "bbox": BoundingBox.from_xyxy(pred_det.bbox),
                     "snapshot": snapshot_ref,
+                    "sourceMode": getattr(self.camera_config, "source_mode", None),
                 }
             )
             self.sink.on_event(ai_event)

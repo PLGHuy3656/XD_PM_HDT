@@ -115,6 +115,12 @@ def test_zone_and_device_crud_and_rbac(monkeypatch):
     monkeypatch.setattr(dr_mod.user_repository, "get_farm_id_for_device", lambda did: farm_uuid)
     other_farm_uuid = str(uuid.uuid4())
     monkeypatch.setattr(
+        dep_mod.user_repository, "is_farm_assigned_to_technician", lambda uid, fid: False
+    )
+    monkeypatch.setattr(
+        dr_mod.farm_repository, "get_farm_by_id", lambda fid: {"approval_status": "APPROVED"}
+    )
+    monkeypatch.setattr(
         dr_mod.zone_repository,
         "get_zone_by_id",
         lambda zid: {"zone_id": zid, "farm_id": other_farm_uuid if zid == "other-zone" else farm_uuid},
@@ -129,7 +135,7 @@ def test_zone_and_device_crud_and_rbac(monkeypatch):
 
     client = TestClient(app)
     try:
-        # TECHNICIAN forbidden on Zone & Device writes
+        # Unassigned technician cannot write to this farm
         app.dependency_overrides[get_current_user] = _override_user(tech_id, ["TECHNICIAN"])
         assert client.post(f"/api/farms/{farm_uuid}/zones", json={"zone_code": "Z-A", "name": "Zone A"}).status_code == 403
         assert client.post("/api/devices", json={"node_id": "NODE-01", "farm_id": farm_uuid}).status_code == 403
@@ -156,6 +162,9 @@ def test_technician_unassign_and_internal_recipients(monkeypatch):
 
     from app.routes import technician_routes as tr_mod
     from app.routes import internal_routes as ir_mod
+
+    monkeypatch.setattr(tr_mod.business_events, "technician_assignment", lambda *args: None)
+    monkeypatch.setattr(tr_mod.inspection_repository, "requeue_for_unassigned_technician", lambda *args: [])
 
     monkeypatch.setattr(
         tr_mod.technician_controller,

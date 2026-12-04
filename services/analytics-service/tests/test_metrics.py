@@ -1,9 +1,12 @@
 """
 Metrics contract and non-regression tests for Analytics Service (CP10-B2).
 """
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+
+pytestmark = pytest.mark.usefixtures("in_memory_olap")
 
 client = TestClient(app)
 

@@ -29,6 +29,10 @@ class GatewaySettings(BaseSettings):
     analytics_service_url: str = "http://127.0.0.1:8005"
     analytics_service_deployed: bool = False
 
+    # INT02: service-to-service key presented to AI Service for camera session/frame operations
+    ai_internal_service_key: str = ""
+    iot_internal_service_key: str = ""
+
     # Timeouts (seconds)
     default_timeout_seconds: float = 5.0
     management_timeout_seconds: float = 5.0

@@ -1,4 +1,4 @@
-from app.database import get_connection
+from app.database import get_connection, operation_connection
 
 
 class FarmRepository:
@@ -94,7 +94,7 @@ class FarmRepository:
         except (ValueError, AttributeError, TypeError):
             is_uuid = False
 
-        with get_connection() as conn:
+        with operation_connection(get_connection) as conn:
             with conn.cursor() as cur:
                 where_clause = "WHERE f.id = %s OR f.farm_code = %s" if is_uuid else "WHERE f.farm_code = %s"
                 params = (farm_id_str, farm_id_str) if is_uuid else (farm_id_str,)
@@ -189,15 +189,13 @@ class FarmRepository:
         auto_generate = not (isinstance(farm_code, str) and farm_code.strip())
         max_attempts = 8 if auto_generate else 1
 
-        with get_connection() as conn:
-            with conn.cursor() as cur:
-                for _ in range(max_attempts):
-                    candidate_code = (
-                        f"FARM-{secrets.token_hex(3).upper()}"
-                        if auto_generate
-                        else farm_code.strip()
-                    )
-                    try:
+        for _ in range(max_attempts):
+            candidate_code = (
+                f"FARM-{secrets.token_hex(3).upper()}" if auto_generate else farm_code.strip()
+            )
+            try:
+                with operation_connection(get_connection) as conn:
+                    with conn.cursor() as cur:
                         cur.execute(
                             """
                             INSERT INTO farms (
@@ -222,15 +220,12 @@ class FarmRepository:
                             ),
                         )
                         new_id = str(cur.fetchone()[0])
-                        conn.commit()
-                        return self.get_farm_by_id(new_id)
-                    except psycopg.errors.UniqueViolation as exc:
-                        conn.rollback()
-                        if not auto_generate:
-                            raise ValueError(f"Farm code '{farm_code}' already exists") from exc
-                    except psycopg.errors.ForeignKeyViolation as exc:
-                        conn.rollback()
-                        raise ValueError("Invalid owner_id reference") from exc
+                return self.get_farm_by_id(new_id)
+            except psycopg.errors.UniqueViolation as exc:
+                if not auto_generate:
+                    raise ValueError(f"Farm code '{farm_code}' already exists") from exc
+            except psycopg.errors.ForeignKeyViolation as exc:
+                raise ValueError("Invalid owner_id reference") from exc
         raise ValueError("Failed to generate unique farm_code")
 
     def approve_farm(self, farm_id: str, admin_user_id: str) -> dict | None:
@@ -258,7 +253,7 @@ class FarmRepository:
         existing = self.get_farm_by_id(farm_id)
         if not existing:
             return None
-        with get_connection() as conn:
+        with operation_connection(get_connection) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -272,7 +267,6 @@ class FarmRepository:
                     """,
                     (admin_user_id, rejection_reason.strip(), existing["farm_id"]),
                 )
-                conn.commit()
         return self.get_farm_by_id(existing["farm_id"])
 
     def update_farm(

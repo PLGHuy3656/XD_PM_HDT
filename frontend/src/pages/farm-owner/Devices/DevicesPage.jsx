@@ -3,7 +3,6 @@ import { useMemo, useState } from 'react'
 import AppLayout from '../../../components/layout/AppLayout'
 import EnvironmentSelect from '../../../components/ui/Select'
 import {
-  statusMeta,
   typeFilters,
   statusFilters,
 } from '../../../components/features/farm-owner/devices/devicesMockData'
@@ -43,7 +42,6 @@ function DevicesPage() {
     selectedFarmId,
     setSelectedFarmId,
     zones,
-    loading: farmsLoading,
     error: farmsError,
   } = useFarms()
 

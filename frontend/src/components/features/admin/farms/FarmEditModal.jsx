@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import Select from '../../../ui/Select'
 
 const farmStatusOptions = [
@@ -7,27 +7,13 @@ const farmStatusOptions = [
 ]
 
 function FarmEditModal({ farm, onClose, onSave }) {
-  const [form, setForm] = useState({
-    name: '',
-    address: '',
-    status: 'ACTIVE',
-  })
+  const [form, setForm] = useState(() => ({
+    name: farm.name,
+    address: farm.address,
+    status: farm.status,
+  }))
 
   const [errors, setErrors] = useState({})
-
-  useEffect(() => {
-    if (!farm) return
-
-    setForm({
-      name: farm.name,
-      address: farm.address,
-      status: farm.status,
-    })
-
-    setErrors({})
-  }, [farm])
-
-  if (!farm) return null
 
   function handleChange(event) {
     const { name, value } = event.target

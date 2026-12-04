@@ -89,14 +89,13 @@ async function runAdminIntegrationTests() {
   // -------------------------------------------------------------
   // TEST SUITE 2: Farm Management & Details (D3)
   // -------------------------------------------------------------
-  let rawFarms = []
   let demoFarm1 = null
   let demoFarm2 = null
   let demoFarm1Detail = null
   let demoFarm1Zones = []
 
   try {
-    rawFarms = await farmsApi.getFarms()
+    const rawFarms = await farmsApi.getFarms()
     assert(Array.isArray(rawFarms) && rawFarms.length >= 2, 'Farm List: Gateway returned global farm listing for Admin', `count=${rawFarms.length}`)
 
     demoFarm1 = rawFarms.find((f) => f.farm_code === 'DEMO-FARM-01' || f.farm_id === 'a18d8eee-cb1a-4b00-b375-d505eb8128d7')
@@ -118,12 +117,11 @@ async function runAdminIntegrationTests() {
   // -------------------------------------------------------------
   // TEST SUITE 3: Device Management (D4)
   // -------------------------------------------------------------
-  let rawDevices = []
   let normalizedDevices = []
 
   try {
     // Admin un-scoped device listing (non-admins receive 403)
-    rawDevices = await devicesApi.getDevices()
+    const rawDevices = await devicesApi.getDevices()
     assert(Array.isArray(rawDevices) && rawDevices.length >= 4, 'Global Device Listing: Admin retrieves unscoped devices across all farms', `count=${rawDevices.length}`)
 
     const cam01 = rawDevices.find((d) => d.node_id === 'CAM-01')
@@ -187,7 +185,6 @@ async function runAdminIntegrationTests() {
   // TEST SUITE 6: System Page & Observability (D5)
   // -------------------------------------------------------------
   let healthData = null
-  let rawAlerts = []
   try {
     healthData = await systemApi.getHealth()
     assert(healthData && healthData.status === 'ok', 'System Health API: GET /health returns 200 OK', `status=${healthData?.status}`)
@@ -199,7 +196,7 @@ async function runAdminIntegrationTests() {
     assert(normalizedServices.every((s) => s.status === 'HEALTHY'), 'Services Health: All active microservices status HEALTHY')
 
     // Admin unscoped alerts query (non-admins receive 403)
-    rawAlerts = await alertsApi.getAlerts()
+    const rawAlerts = await alertsApi.getAlerts()
     assert(Array.isArray(rawAlerts), 'Unscoped Alerts: Admin retrieves global alerts without mandatory farmId parameter', `alerts=${rawAlerts.length}`)
   } catch (err) {
     assert(false, 'System Page & Observability failed', err.message)

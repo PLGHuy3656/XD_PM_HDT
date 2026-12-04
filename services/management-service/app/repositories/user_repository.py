@@ -1,4 +1,4 @@
-from app.database import get_connection
+from app.database import get_connection, operation_connection
 
 
 class UserRepository:
@@ -95,13 +95,15 @@ class UserRepository:
                 conn.commit()
         return updated
 
-    def is_farm_assigned_to_technician(self, technician_id: str, farm_id: str) -> bool:
+    def is_farm_assigned_to_technician(self, technician_id: str, farm_id: str, *, lock_farm: bool = False) -> bool:
         """
         Verifies if a farm is actively assigned to the technician.
         Resolves by farm UUID or farm_code.
         """
-        with get_connection() as conn:
+        with operation_connection(get_connection) as conn:
             with conn.cursor() as cur:
+                if lock_farm:
+                    cur.execute("SELECT id FROM farms WHERE id = %s FOR UPDATE", (farm_id,))
                 cur.execute(
                     """
                     SELECT 1

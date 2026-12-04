@@ -47,7 +47,9 @@ export function useDevices(farmId = null, { requireFarmId = false } = {}) {
 
   useEffect(() => {
     const controller = new AbortController()
-    fetchDevices(controller.signal)
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) void fetchDevices(controller.signal)
+    })
 
     return () => {
       controller.abort()

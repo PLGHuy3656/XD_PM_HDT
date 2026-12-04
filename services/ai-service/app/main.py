@@ -18,16 +18,19 @@ from prometheus_fastapi_instrumentator import (
 from app import __version__
 from app.api import (
     analyze_router,
+    audio_router,
     cameras_router,
     events_router,
     health_router,
     runtime_control_router,
+    sessions_router,
     snapshots_router,
 )
 from app.config import AI_PIPELINE_DIR, load_pipeline_config, load_runtime_cameras, settings
-from app.database import run_migrations
+from app.database import close_pool, init_pool, run_migrations
 from app.infrastructure.rabbitmq import get_domain_event_publisher
 from app.ports.domain_event_publisher import DomainEventPublisher
+from app.repositories.camera_session_repository import default_camera_session_repository
 from app.runtime.manager import AIRuntimeManager
 from app.runtime.publisher_sink import DomainEventPublisherRuntimeSink
 from app.websocket import AIWebSocketManager, router as ws_router
@@ -102,17 +105,24 @@ def create_app(
 
         if settings.ai_database_url:
             try:
-                applied = run_migrations(settings.ai_database_url)
-                if applied:
-                    logger.info("Applied AI DB migrations during startup: %s", applied)
+                init_pool(settings.ai_database_url)
+                if settings.ai_auto_migrate:
+                    applied = run_migrations(settings.ai_database_url)
+                    if applied:
+                        logger.info("Applied AI DB migrations during startup: %s", applied)
+                interrupted = default_camera_session_repository.mark_interrupted_on_startup()
+                if interrupted:
+                    logger.info(
+                        "Marked %d stale RUNNING/STARTING AI camera session(s) as INTERRUPTED on startup",
+                        interrupted,
+                    )
             except Exception as exc:
-                logger.warning("AI DB migrations skipped/failed during startup: %s", exc)
+                logger.warning("AI DB migrations/recovery skipped/failed during startup: %s", exc)
 
         if settings.rabbitmq_enabled and hasattr(application.state.domain_event_publisher, "connect"):
             try:
                 await application.state.domain_event_publisher.connect()
             except Exception as exc:
-                # Log and allow service to continue running even if RabbitMQ is temporarily unreachable
                 logger.error("Failed to connect RabbitMQ producer during startup: %s", exc)
 
         if should_load_cameras:
@@ -137,6 +147,8 @@ def create_app(
                     await application.state.domain_event_publisher.close()
                 except Exception:
                     pass
+            if settings.ai_database_url:
+                close_pool()
 
     application = FastAPI(
         title="SwiftletCare AI Service (Prototype V1)",
@@ -160,7 +172,9 @@ def create_app(
     application.include_router(events_router)
     application.include_router(snapshots_router)
     application.include_router(analyze_router)
+    application.include_router(audio_router)
     application.include_router(runtime_control_router)
+    application.include_router(sessions_router)
     application.include_router(ws_router)
 
     inst = Instrumentator(

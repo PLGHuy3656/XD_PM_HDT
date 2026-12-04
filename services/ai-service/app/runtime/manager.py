@@ -19,8 +19,10 @@ from app.config import (
 from app.ports.metadata_resolver import default_camera_metadata_resolver
 from app.repositories import (
     AIEventRepository,
+    CameraSessionRepository,
     CountUpdateRepository,
     default_ai_event_repository,
+    default_camera_session_repository,
     default_count_update_repository,
 )
 from app.runtime.backend_sink import HttpBackendSink
@@ -58,6 +60,12 @@ class LockedDetector(BaseDetector):
     def detect(self, image):
         with self._lock:
             return self.inner.detect(image)
+
+    def set_strict_mode(self, strict: bool) -> None:
+        fn = getattr(self.inner, "set_strict_mode", None)
+        if fn:
+            with self._lock:
+                fn(strict)
 
     def warmup(self):
         fn = getattr(self.inner, "warmup", None)
@@ -174,11 +182,16 @@ class AIRuntimeManager:
         degraded_fps_threshold: float = 0.0,
         count_repository: Optional[CountUpdateRepository] = None,
         event_repository: Optional[AIEventRepository] = None,
+        session_repository: Optional[CameraSessionRepository] = None,
         backend_sink: Optional[RuntimeEventSink] = None,
         rabbitmq_sink: Optional[RuntimeEventSink] = None,
     ) -> None:
         self.cfg = Cfg(pipeline_cfg or {})
         self.base_dir = Path(base_dir)
+        self.session_repository: CameraSessionRepository = (
+            session_repository or default_camera_session_repository
+        )
+        self._active_session_ids: Dict[str, str] = {}
         self.state_store = state_store or InMemoryAIRuntimeStateStore(
             count_repository=count_repository or default_count_update_repository,
             event_repository=event_repository or default_ai_event_repository,
@@ -267,7 +280,11 @@ class AIRuntimeManager:
             return self._shared_detector
 
         m_cfg = self.cfg.get("model", {})
-        model_path = resolve_path(m_cfg.get("path", "models/best.pt"), self.base_dir)
+        from app.config import settings
+        from app.runtime.detection_guard import EnhancedYoloDetector
+
+        configured_path = (settings.ai_model_path or "").strip() or m_cfg.get("path", "models/best.pt")
+        model_path = resolve_path(configured_path, self.base_dir)
         raw_detector = YoloDetector(
             model_path=model_path,
             imgsz=int(m_cfg.get("imgsz", 640)),
@@ -276,7 +293,7 @@ class AIRuntimeManager:
             min_conf=float(m_cfg.get("min_conf", 0.15)),
             iou=float(m_cfg.get("iou", 0.5)),
         )
-        self._shared_detector = LockedDetector(raw_detector)
+        self._shared_detector = LockedDetector(EnhancedYoloDetector(raw_detector))
         return self._shared_detector
 
     def _get_or_create_snapshot_store(self) -> SnapshotStore:
@@ -386,6 +403,7 @@ class AIRuntimeManager:
             farm_id=camera_config.farm_id,
             zone_id=camera_config.zone_id,
             autostart=camera_config.autostart,
+            source_mode=getattr(camera_config, "source_mode", "CONFIGURED"),
         )
 
         pipeline = CameraPipeline(
@@ -486,7 +504,20 @@ class AIRuntimeManager:
         if t is not None and t.is_alive():
             t.join(timeout=timeout)
         self._threads.pop(camera_id, None)
-        return pipeline.close()
+        closed_status = pipeline.close()
+        sid = self._active_session_ids.pop(camera_id, None)
+        if sid is not None:
+            try:
+                self.session_repository.end_session(
+                    session_id=sid,
+                    status="STOPPED",
+                    processed_frames=int(getattr(closed_status, "processedFrames", 0) or 0),
+                )
+            except Exception:
+                pass
+        if hasattr(self.state_store, "clear_camera_session_context"):
+            self.state_store.clear_camera_session_context(camera_id)
+        return closed_status
 
     def reset_camera_counts(self, camera_id: str) -> CountUpdate:
         """Reset virtual line counter and window for a camera."""
@@ -639,6 +670,129 @@ class AIRuntimeManager:
         )
         self.start_camera(camera_id, max_frames=max_frames)
         return self._threads[camera_id]
+
+    # ------------------------------------------------------------------ INT02 sessions
+    def _replace_pipeline(self, camera_id: str) -> None:
+        """Stop and unregister any existing pipeline so a new session can take the camera id."""
+        if self.is_running(camera_id):
+            try:
+                self.stop_camera(camera_id)
+            except KeyError:
+                pass
+        existing = self._pipelines.pop(camera_id, None)
+        if existing is not None:
+            try:
+                existing.close()
+            except Exception:
+                pass
+            # Session sources (e.g. uploaded video temp files) must be released even if the
+            # pipeline never opened them.
+            old_src = getattr(getattr(existing, "camera_config", None), "source", None)
+            if hasattr(old_src, "close") and not isinstance(old_src, str):
+                try:
+                    old_src.close()
+                except Exception:
+                    pass
+        self._threads.pop(camera_id, None)
+        getattr(self, "_push_sources", {}).pop(camera_id, None)
+
+    def start_session(
+        self,
+        camera_id: str,
+        mode: str,
+        demo_video_path: str,
+        farm_id: Optional[str] = None,
+        zone_id: Optional[str] = None,
+        idle_timeout_s: float = 20.0,
+        uploaded_source: Optional[FrameSource] = None,
+        sample_15s_video_path: Optional[str] = None,
+    ) -> CameraRuntimeStatus:
+        """Start an INT02 / INT05 interactive session on the real pipeline.
+
+        SAMPLE_15S     -> built-in 15-second infrared demo video (15s.mp4) replayed in a loop.
+        UPLOADED_VIDEO -> a validated user upload played once (UploadedVideoSource).
+        DEMO_VIDEO     -> server-side demo video replayed in a loop.
+        LOCAL_CAMERA   -> frames pushed by the authorised client (browser webcam via Gateway).
+        """
+        from app.config import settings
+        from app.runtime.session_sources import LoopingVideoSource, PushFrameSource
+
+        if not hasattr(self, "_push_sources"):
+            self._push_sources: Dict[str, PushFrameSource] = {}
+        self._replace_pipeline(camera_id)
+        if mode == "DEMO_VIDEO":
+            source: FrameSource = LoopingVideoSource(camera_id, demo_video_path)
+            source_type = "video"
+        elif mode == "SAMPLE_15S":
+            s15_path = sample_15s_video_path or settings.ai_sample_15s_video_path
+            source = LoopingVideoSource(camera_id, s15_path, fps=12.0)
+            source_type = "video"
+        elif mode == "LOCAL_CAMERA":
+            source = PushFrameSource(camera_id, idle_timeout_s=idle_timeout_s)
+            source_type = "push"
+            self._push_sources[camera_id] = source  # type: ignore[assignment]
+        elif mode == "UPLOADED_VIDEO" and uploaded_source is not None:
+            source = uploaded_source
+            source_type = "video"
+        else:
+            raise ValueError(f"Unsupported session mode: {mode}")
+        # Results recorded before now belong to the previous session of this camera
+        self.state_store.mark_session_start(camera_id)
+        session_id: Optional[str] = None
+        try:
+            rec = self.session_repository.create_session(
+                camera_id=camera_id,
+                source_mode=mode,
+                farm_id=farm_id,
+                zone_id=zone_id,
+                status="RUNNING",
+            )
+            session_id = rec.session_id
+            self._active_session_ids[camera_id] = session_id
+        except Exception:
+            pass
+        if hasattr(self.state_store, "set_camera_session_context"):
+            self.state_store.set_camera_session_context(camera_id, session_id, mode)
+        cam_cfg = RuntimeCameraConfig(
+            camera_id=camera_id,
+            source=source,
+            source_type=source_type,
+            farm_id=farm_id,
+            zone_id=zone_id,
+            source_mode=mode,
+        )
+        self.register_camera(cam_cfg)
+        return self.start_camera(camera_id)
+
+    def set_camera_strict(self, camera_id: str, strict: bool) -> bool:
+        """Toggle live strict anti-noise filter mode for a camera pipeline."""
+        pipeline = self._pipelines.get(camera_id)
+        if pipeline is None:
+            return False
+        det = pipeline.detector
+        if hasattr(det, "set_strict_mode"):
+            det.set_strict_mode(strict)
+            return True
+        inner = getattr(det, "inner", None)
+        if inner is not None and hasattr(inner, "set_strict_mode"):
+            inner.set_strict_mode(strict)
+            return True
+        return False
+
+    def active_upload_sessions(self) -> int:
+        """Number of running UPLOADED_VIDEO sessions (bounded concurrency)."""
+        return sum(
+            1
+            for cid, p in list(self._pipelines.items())
+            if getattr(p.camera_config, "source_mode", None) == "UPLOADED_VIDEO" and self.is_running(cid)
+        )
+
+    def push_frame(self, camera_id: str, data: bytes) -> bool:
+        """Feed one client JPEG frame into an active LOCAL_CAMERA session."""
+        src = getattr(self, "_push_sources", {}).get(camera_id)
+        if src is None or src.closed or not self.is_running(camera_id):
+            raise LookupError(f"No active LOCAL_CAMERA session for {camera_id}")
+        return src.push_jpeg(data)
 
     def analyze_single_image(
         self,

@@ -16,7 +16,7 @@
 
 import assert from 'node:assert'
 import { authApi } from '../src/api/modules/authApi.js'
-import { apiClient, setAuthToken, request } from '../src/api/client.js'
+import { apiClient, setAuthToken } from '../src/api/client.js'
 import { normalizeUser, hasRole } from '../src/context/authUtils.js'
 
 console.log('=================================================================')

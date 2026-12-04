@@ -16,13 +16,11 @@ import { ApiError } from '../src/api/errors.js'
 
 import { normalizeFarm, normalizeZone } from '../src/features/farms/adapters/farmAdapter.js'
 import { normalizeDevice } from '../src/features/devices/adapters/deviceAdapter.js'
-import { normalizeAlert } from '../src/features/alerts/adapters/alertAdapter.js'
 import {
   normalizeTelemetry,
   formatHeaderEnvironment,
 } from '../src/features/telemetry/adapters/telemetryAdapter.js'
 import {
-  normalizeBirdPerformance,
   normalizeAnalyticsSummary,
 } from '../src/features/analytics/adapters/analyticsAdapter.js'
 
@@ -51,7 +49,6 @@ async function runTests() {
   const OWN_CAMERA_ID = 'c0000001-0000-0000-0000-000000000001'
   const CROSS_FARM_CAMERA_ID = 'c0000002-0000-0000-0000-000000000002'
 
-  let token = null
 
   // 1. Live Authentication
   try {
@@ -59,7 +56,7 @@ async function runTests() {
       email: DEMO_OWNER_EMAIL,
       password: DEMO_OWNER_PASS,
     })
-    token = loginResult.access_token
+    const token = loginResult.access_token
     setAuthToken(token)
     assert(Boolean(token), 'Live Auth: Farm Owner authenticates via Gateway and acquires JWT')
   } catch (err) {

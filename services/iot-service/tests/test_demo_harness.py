@@ -358,13 +358,14 @@ def test_esp32_firmware_sketch_static_contract_v1_alignment():
 
     source = sketch_path.read_text(encoding="utf-8")
 
-    # 1. Canonical device ID and topics
-    assert 'const char* DEVICE_ID       = "SWC-NODE-001";' in source
+    # 1. Canonical dynamic NVS device ID (WiFiManager) and all 5 MQTT topic builders
+    assert '#define DEFAULT_DEVICE_ID   "SWC-DEMO-NODE-001"' in source
+    assert "const char* DEVICE_ID     = wm_device_id;" in source
+    assert "void buildTopics()" in source
     for ch in ("telemetry", "heartbeat", "command", "ack", "status"):
-        topic_str = f"swiftlet/{ch}/SWC-NODE-001"
-        assert f'"{topic_str}"' in source
-        parsed = parse_topic(topic_str)
-        assert parsed.channel == ch and parsed.device_code == "SWC-NODE-001"
+        assert f'"swiftlet/{ch}/%s"' in source
+        parsed = parse_topic(f"swiftlet/{ch}/SWC-DEMO-NODE-001")
+        assert parsed.channel == ch and parsed.device_code == "SWC-DEMO-NODE-001"
 
     # 2. Legacy fields removed
     assert '"nodeId"' not in source
@@ -376,9 +377,10 @@ def test_esp32_firmware_sketch_static_contract_v1_alignment():
     assert 'hb["type"]' not in source
 
     # 3. Canonical V1 fields present
-    assert 'doc["deviceId"] = DEVICE_ID;' in source
-    assert 'hb["deviceId"] = DEVICE_ID;' in source
-    assert 'ack["deviceId"] = DEVICE_ID;' in source
+    import re
+    assert re.search(r'doc\["deviceId"\]\s*=\s*DEVICE_ID;', source)
+    assert re.search(r'hb\["deviceId"\]\s*=\s*DEVICE_ID;', source)
+    assert re.search(r'ack\["deviceId"\]\s*=\s*DEVICE_ID;', source)
     assert 'metrics["temperature"]' in source
     assert 'metrics["humidity"]' in source
     assert 'metrics["lux"]' in source
@@ -388,7 +390,36 @@ def test_esp32_firmware_sketch_static_contract_v1_alignment():
     assert 'state["networkRssi"]' in source
     assert 'state["freeHeap"]' in source
 
-    # 4. PubSubClient 512-byte buffer size & invalid relay target FAILED ACK
-    assert "mqttClient.setBufferSize(512);" in source
+    # 4. PubSubClient >= 512-byte buffer size (TV1 WiFiManager uses 768) & invalid relay target FAILED ACK
+    buf_match = re.search(r"mqttClient\.setBufferSize\((\d+)\);", source)
+    assert buf_match and int(buf_match.group(1)) >= 512
     assert 'sendAck(cmdId, "FAILED", "Unsupported relay target");' in source
+
+
+def test_esp32_wifimanager_security_and_offline_auto_contract():
+    """Verify PR #42 WiFiManager security, NVS persistence, BOOT reset, and offline AUTO resiliency."""
+    repo_root = Path(__file__).resolve().parents[3]
+    source = (repo_root / "firmware" / "esp32" / "sketch.ino").read_text(encoding="utf-8")
+
+    # NVS config load/save + BOOT-button factory reset
+    assert 'prefs.begin("swc_wifi"' in source
+    assert "wmTmp.resetSettings();" in source
+    assert "#define PIN_RESET_BTN" in source
+
+    # Provisioning AP MUST NOT be open (requires WPA2 passphrase)
+    assert 'wm.autoConnect("SwiftletCare_Config")' not in source
+    assert 'wm.autoConnect("SwiftletCare_Config", apPass)' in source
+
+    # Portal timeout MUST continue offline local AUTO control (no ESP.restart() loop)
+    portal_block = source.split("bool ok = wm.autoConnect", 1)[1].split("int parsedPort", 1)[0]
+    portal_code = "\n".join(line for line in portal_block.splitlines() if not line.strip().startswith("//"))
+    assert "ESP.restart()" not in portal_code
+    assert "OFFLINE LOCAL AUTO" in portal_code
+
+    # No hardcoded MQTT password and no Serial logging of password
+    assert '#define DEFAULT_MQTT_PASS   ""' in source
+    assert "Serial.println(wm_mqtt_pass)" not in source
+
+    # Explicit warning if port 8883 is configured on plain WiFiClient (NOT TLS)
+    assert "Port 8883 configured on plain WiFiClient: NOT TLS" in source
 

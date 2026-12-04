@@ -15,7 +15,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional
 import httpx
 import jwt
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Query, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import settings
@@ -337,3 +337,89 @@ def require_roles(*allowed_roles: str) -> Callable:
 # Convenient role checkers
 require_admin = require_roles("ADMIN")
 require_any_authenticated = require_roles("ADMIN", "FARM_OWNER", "TECHNICIAN")
+
+
+async def authenticate_raw_token(
+    token: str,
+    app: Any = None,
+    correlation_id: str = "unknown-cid",
+) -> Dict[str, Any]:
+    """Verify a raw JWT string (from Bearer header or ?token= query) and check active status."""
+    clean_token = (token or "").strip()
+    if not clean_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required: Missing or empty token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    payload = decode_and_verify_token(clean_token)
+    user_id = payload["sub"]
+
+    client = getattr(getattr(app, "state", None), "http_client", None) if app is not None else None
+    if client is None:
+        client = httpx.AsyncClient()
+
+    if settings.jwt_require_active_check:
+        user_info = await check_user_active_via_management(
+            token=clean_token,
+            user_id=user_id,
+            client=client,
+            correlation_id=correlation_id,
+        )
+    else:
+        user_info = {
+            "id": user_id,
+            "roles": payload.get("roles", []),
+            "email": payload.get("email", ""),
+            "status": "ACTIVE",
+        }
+    return user_info
+
+
+async def get_current_gateway_user_header_or_query(
+    request: Request,
+    token: Optional[str] = Query(default=None, description="JWT token for browser <img>/WebSocket endpoints"),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+) -> Dict[str, Any]:
+    """Authenticate using Authorization: Bearer header OR ?token= query parameter.
+
+    Intended strictly for browser-initiated endpoints (MJPEG <img> stream / WebSocket)
+    that cannot attach custom Authorization headers.
+    """
+    raw_token = ""
+    if credentials and credentials.credentials and credentials.credentials.strip():
+        raw_token = credentials.credentials.strip()
+    elif token and token.strip():
+        raw_token = token.strip()
+
+    correlation_id = getattr(request.state, "correlation_id", "unknown-cid")
+    user_info = await authenticate_raw_token(
+        token=raw_token,
+        app=request.app,
+        correlation_id=correlation_id,
+    )
+    request.state.user = user_info
+    request.state.raw_token = raw_token
+    return user_info
+
+
+def require_roles_header_or_query(*allowed_roles: str) -> Callable:
+    """Role checker accepting Authorization: Bearer header OR ?token= query parameter."""
+    async def _role_checker(
+        current_user: Dict[str, Any] = Depends(get_current_gateway_user_header_or_query),
+    ) -> Dict[str, Any]:
+        user_roles = current_user.get("roles") or []
+        if not any(r in allowed_roles for r in user_roles):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Forbidden: Insufficient role permissions. Required: {', '.join(allowed_roles)}",
+            )
+        return current_user
+
+    return _role_checker
+
+
+require_any_authenticated_header_or_query = require_roles_header_or_query(
+    "ADMIN", "FARM_OWNER", "TECHNICIAN"
+)

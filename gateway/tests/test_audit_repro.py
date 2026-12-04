@@ -313,10 +313,11 @@ def test_b3_positive_resource_access_for_owner_a(repro_test_env):
     resp2 = client.post(f"/api/iot/devices/{NODE_A1}/commands/relay", headers=headers, json={"state": "ON"})
     assert resp2.status_code == 200
 
-    # 3. Access AI cameras with farm_id=FARM_A (H3: Locked for non-admins pending TV2 filter)
+    # 3. Access AI cameras with farm_id=FARM_A (INT05-R3: farm-verified, filter forwarded to AI)
     resp3 = client.get(f"/api/v1/ai/cameras?farm_id={FARM_A_ID}", headers=headers)
-    assert resp3.status_code == 403
-    assert "temporarily locked for non-admins" in resp3.json()["detail"]
+    assert resp3.status_code == 200
+    assert f"farm_id={FARM_A_ID}" in resp3.json()["echo"]
+    assert client.get(f"/api/v1/ai/cameras?farm_id={FARM_B_ID}", headers=headers).status_code == 403
 
     # 3b. Admin CAN access AI cameras
     token_admin = make_jwt_token(user_id=ADMIN_ID, roles=["ADMIN"])
@@ -422,14 +423,12 @@ def test_notification_alert_id_only_query_blocked_for_non_admin(repro_test_env):
 @pytest.mark.parametrize(
     "path",
     [
-        "/api/v1/notifications/read-all",
-        "/api/v1/notifications/NOTIF-001/read",
         "/api/v1/alerts/ALERT-001",
         "/api/v1/alerts/ALERT-001/resolve",
     ],
 )
-def test_locked_notification_endpoints_fail_closed(repro_test_env, path):
-    """Notification mutations and alert detail without resolvers are locked (403)."""
+def test_locked_alert_endpoints_fail_closed(repro_test_env, path):
+    """Alert resolution and detail without resolvers remain locked (403)."""
     client = repro_test_env["client"]
     token_a = make_jwt_token(user_id=OWNER_A_ID, roles=["FARM_OWNER"])
     headers = {"Authorization": f"Bearer {token_a}"}

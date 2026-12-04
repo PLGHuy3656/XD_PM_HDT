@@ -261,3 +261,20 @@ def test_04_restart_recovery_presence_and_pending_commands():
     assert latest is not None
     assert latest.farm_id == "farm-restart"
     assert latest.metrics.temperature == pytest.approx(29.0)
+
+
+def test_pr42_ram_retention_never_replaces_postgresql_repository():
+    """Regression guard (PR #42): iot_database_url MUST always select PostgreSQLTelemetryRepository."""
+    from app.repositories.telemetry_repository import (
+        InMemoryTelemetryRepository,
+        PostgreSQLTelemetryRepository,
+        create_telemetry_repository,
+    )
+
+    pg_repo = create_telemetry_repository(
+        database_url="postgresql://iot_user:secret@localhost:5432/iot_db"
+    )
+    assert isinstance(pg_repo, PostgreSQLTelemetryRepository)
+
+    mem_repo = create_telemetry_repository(database_url="")
+    assert isinstance(mem_repo, InMemoryTelemetryRepository)

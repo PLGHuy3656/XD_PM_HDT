@@ -29,6 +29,11 @@ from swiftletcare_ai.snapshot import SnapshotStore
 from swiftletcare_ai.video_source import ListFrameSource
 
 
+@pytest.fixture(autouse=True)
+def disable_configured_cameras(monkeypatch):
+    """These tests register their own synthetic cameras and never load deployment cameras."""
+    monkeypatch.setenv("AI_LOAD_CONFIGURED_CAMERAS", "false")
+
 def _make_synthetic_manager(tmp_path: Path) -> AIRuntimeManager:
     snap_dir = tmp_path / "snapshots"
     snap_store = SnapshotStore(directory=str(snap_dir), public_base_url="")
@@ -181,10 +186,13 @@ def test_5_and_6_latest_detection_and_detection_unavailable(tmp_path: Path):
         assert body["frameId"] == 3
         assert body["frame"] == {"width": 300, "height": 200}
         assert "timestamp" not in body
-        assert len(body["detections"]) == 1
-        assert body["detections"][0]["class"] == "swiftlet"
-        assert "bboxNormalized" not in body["detections"][0]
-        assert body["detections"][0]["bbox"] == {
+        # Latest detections drive the overlay: include the confirmed predator track.
+        detections = {d["class"]: d for d in body["detections"]}
+        assert len(body["detections"]) == 2
+        assert set(detections) == {"swiftlet", "snake"}
+        assert detections["snake"]["trackId"] is not None
+        assert "bboxNormalized" not in detections["swiftlet"]
+        assert detections["swiftlet"]["bbox"] == {
             "x1": 90.0,
             "y1": 150.0,
             "x2": 110.0,

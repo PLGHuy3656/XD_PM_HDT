@@ -10,6 +10,7 @@ Tests:
 6. Repository End-to-End: Verifies PostgreSQL repository reads synchronized dimensions.
 """
 import os
+from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 import pytest
 import psycopg
@@ -150,7 +151,7 @@ def test_pg02_iot_telemetry_rollup(pipeline_runner):
     # Pre-clean test records in iot_db and analytics_db
     with psycopg.connect(_resolve_admin_conninfo("iot_db")) as iot_conn:
         with iot_conn.cursor() as cur:
-            cur.execute("DELETE FROM telemetry_records WHERE device_id = %s;", (test_node,))
+            cur.execute("DELETE FROM iot_telemetry_readings WHERE device_id = %s;", (test_node,))
         iot_conn.commit()
 
     with psycopg.connect(pipeline_runner.analytics_db_url) as ana_conn:
@@ -163,13 +164,13 @@ def test_pg02_iot_telemetry_rollup(pipeline_runner):
         with iot_conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO telemetry_records
-                (device_id, farm_id, zone_id, temperature, humidity, lux, co2, audio_rms, audio_healthy, misting, fan, heater, alarm, mode, received_at, recorded_at)
+                INSERT INTO iot_telemetry_readings
+                (device_id, farm_id, temperature, humidity, lux, co2, audio_rms, audio_healthy, actuator_misting, actuator_fan, actuator_heater, actuator_alarm, control_mode, received_at)
                 VALUES
-                (%s, 'a18d8eee-cb1a-4b00-b375-d505eb8128d7', '7122bcb8-9ce9-46bc-a640-a1060788b809', 28.0, 80.0, 10.0, 500.0, 45.0, TRUE, FALSE, TRUE, FALSE, FALSE, 'AUTO', %s, %s),
-                (%s, 'a18d8eee-cb1a-4b00-b375-d505eb8128d7', '7122bcb8-9ce9-46bc-a640-a1060788b809', 30.0, 84.0, 10.0, 520.0, 45.0, TRUE, FALSE, TRUE, FALSE, FALSE, 'AUTO', %s, %s);
+                (%s, 'a18d8eee-cb1a-4b00-b375-d505eb8128d7', 28.0, 80.0, 10.0, 500.0, 45.0, TRUE, FALSE, TRUE, FALSE, FALSE, 'AUTO', %s),
+                (%s, 'a18d8eee-cb1a-4b00-b375-d505eb8128d7', 30.0, 84.0, 10.0, 520.0, 45.0, TRUE, FALSE, TRUE, FALSE, FALSE, 'AUTO', %s);
                 """,
-                (test_node, now, now, test_node, now, now),
+                (test_node, t_bucket, test_node, t_bucket + timedelta(microseconds=1)),
             )
         iot_conn.commit()
 
@@ -200,7 +201,7 @@ def test_pg02_iot_telemetry_rollup(pipeline_runner):
     # Cleanup iot_db and analytics_db test rows
     with psycopg.connect(_resolve_admin_conninfo("iot_db")) as iot_conn:
         with iot_conn.cursor() as cur:
-            cur.execute("DELETE FROM telemetry_records WHERE device_id = %s;", (test_node,))
+            cur.execute("DELETE FROM iot_telemetry_readings WHERE device_id = %s;", (test_node,))
         iot_conn.commit()
 
     with psycopg.connect(pipeline_runner.analytics_db_url) as ana_conn:
@@ -214,7 +215,8 @@ def test_pg04_alerts_rollup(pipeline_runner):
     Validates operational alerts aggregation into fact_alerts_hourly.
     """
     now = datetime.now(timezone.utc)
-    t_alert_id = "alert-pipeline-test-01"
+    t_alert_id = uuid4()
+    source_event_id = uuid4()
 
     # Seed alert in notification_db
     with psycopg.connect(_resolve_admin_conninfo("notification_db")) as notif_conn:
@@ -222,11 +224,11 @@ def test_pg04_alerts_rollup(pipeline_runner):
             cur.execute(
                 """
                 INSERT INTO alerts
-                (alert_id, event_type, source, severity, status, farm_id, zone_id, title, message, created_at, updated_at)
+                (id, source_event_id, event_type, source, severity, status, farm_id, zone_id, title, message, created_at, updated_at)
                 VALUES
-                (%s, 'HIGH_TEMPERATURE', 'IOT_ENVIRONMENT', 'CRITICAL', 'OPEN', 'a18d8eee-cb1a-4b00-b375-d505eb8128d7', '7122bcb8-9ce9-46bc-a640-a1060788b809', 'Nhiệt độ quá cao', 'Cảnh báo nhiệt độ', %s, %s);
+                (%s, %s, 'HIGH_TEMPERATURE', 'IOT', 'CRITICAL', 'OPEN', 'a18d8eee-cb1a-4b00-b375-d505eb8128d7', '7122bcb8-9ce9-46bc-a640-a1060788b809', 'Nhiệt độ quá cao', 'Cảnh báo nhiệt độ', %s, %s);
                 """,
-                (t_alert_id, now, now),
+                (t_alert_id, source_event_id, now, now),
             )
         notif_conn.commit()
 
@@ -254,7 +256,7 @@ def test_pg04_alerts_rollup(pipeline_runner):
     # Cleanup notification_db and analytics_db
     with psycopg.connect(_resolve_admin_conninfo("notification_db")) as notif_conn:
         with notif_conn.cursor() as cur:
-            cur.execute("DELETE FROM alerts WHERE alert_id = %s;", (t_alert_id,))
+            cur.execute("DELETE FROM alerts WHERE id = %s;", (t_alert_id,))
         notif_conn.commit()
 
     with psycopg.connect(pipeline_runner.analytics_db_url) as ana_conn:

@@ -138,3 +138,86 @@ def get_internal_farm_recipients(
             detail="Farm not found",
         )
     return recipients
+
+
+@router.get(
+    "/analytics/dimensions",
+    summary="INT04: export authoritative farm, zone, and device dimensions for NiFi Analytics ETL (no PII)",
+)
+def get_internal_analytics_dimensions(
+    _service_auth: Dict[str, Any] = Depends(verify_internal_service),
+):
+    from app.database import get_connection
+
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id, name, owner_id, address FROM farms ORDER BY created_at ASC;")
+                farms = [
+                    {"farm_id": str(r[0]), "name": r[1] or str(r[0]), "owner_id": str(r[2]), "address": r[3]}
+                    for r in cur.fetchall()
+                ]
+
+                cur.execute("SELECT id, farm_id, name, zone_code FROM zones ORDER BY created_at ASC;")
+                zones = [
+                    {"zone_id": str(r[0]), "farm_id": str(r[1]), "name": r[2] or str(r[0]), "description": r[3]}
+                    for r in cur.fetchall()
+                ]
+
+                cur.execute(
+                    """
+                    SELECT COALESCE(NULLIF(TRIM(node_id), ''), id::text) AS device_key,
+                           farm_id,
+                           zone_id,
+                           COALESCE(metadata_version, 1) AS metadata_version
+                    FROM devices
+                    ORDER BY created_at ASC;
+                    """
+                )
+                devices = [
+                    {
+                        "device_id": str(r[0]),
+                        "farm_id": str(r[1]),
+                        "zone_id": str(r[2]) if r[2] else None,
+                        "status": "ACTIVE",
+                        "metadata_version": int(r[3] or 1),
+                    }
+                    for r in cur.fetchall()
+                ]
+    except psycopg.Error as exc:
+        logger.error("[INTERNAL_ROUTES] analytics dimensions export failed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database service unavailable",
+        ) from exc
+
+    return {"farms": farms, "zones": zones, "devices": devices}
+
+
+@router.get(
+    "/users/{user_id}/contact",
+    summary="INT05-R3: delivery contact of one user for Notification email (service-to-service only)",
+)
+def get_internal_user_contact(
+    user_id: str = Path(..., description="User UUID"),
+    _service_auth: Dict[str, Any] = Depends(verify_internal_service),
+):
+    """Returns only what the email channel needs; Notification must not persist it."""
+    import uuid as _uuid
+    from app.database import get_connection
+
+    try:
+        uid = _uuid.UUID(str(user_id).strip())
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid user identifier")
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT id, email, full_name, status FROM users WHERE id = %s", (str(uid),))
+                row = cur.fetchone()
+    except psycopg.Error as exc:
+        logger.error("[INTERNAL_ROUTES] user contact lookup failed: %s", exc)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database service unavailable") from exc
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    return {"userId": str(row[0]), "email": row[1], "fullName": row[2], "status": row[3]}

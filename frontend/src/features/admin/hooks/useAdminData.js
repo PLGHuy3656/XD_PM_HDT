@@ -181,7 +181,11 @@ export function useAdminData() {
   }, [authUser])
 
   useEffect(() => {
-    fetchData()
+    let cancelled = false
+    queueMicrotask(() => {
+      if (!cancelled) void fetchData()
+    })
+    return () => { cancelled = true }
   }, [fetchData])
 
   // Computed dashboard stats

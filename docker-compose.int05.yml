@@ -1,0 +1,394 @@
+# SwiftletCare INT05 canonical local stack (INT05-R3). Replaces the Antigravity scratch compose + R3 overlay.
+#
+#   docker compose -p swiftletcare-int05-rebaseline --env-file .env.int05 -f docker-compose.int05.yml up -d
+#
+# - Contains NO secrets: every credential comes from the git-ignored .env.int05 (template: .env.int05.example).
+# - Project name, service names, volume keys and network key match the existing stack, so the existing
+#   volumes (swiftletcare-int05-rebaseline_rebaseline_* and _r3_nifi_*) are reused. NEVER run `down -v`.
+# - Ports bind to 127.0.0.1 only.
+
+x-rabbit-env: &rabbit-env
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_USER: ${RABBITMQ_USER:-swiftlet}
+  RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?set in .env.int05}
+  EVENT_EXCHANGE: swiftlet.domain.events
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    hostname: postgres
+    restart: unless-stopped
+    ports: ["127.0.0.1:59432:5432"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env.int05}
+      POSTGRES_DB: postgres
+      MANAGEMENT_DB_PASSWORD: ${MANAGEMENT_DB_PASSWORD:?set in .env.int05}
+      IOT_DB_PASSWORD: ${IOT_DB_PASSWORD:?set in .env.int05}
+      AI_DB_PASSWORD: ${AI_DB_PASSWORD:?set in .env.int05}
+      NOTIFICATION_DB_PASSWORD: ${NOTIFICATION_DB_PASSWORD:?set in .env.int05}
+      ANALYTICS_DB_PASSWORD: ${ANALYTICS_DB_PASSWORD:?set in .env.int05}
+      ANALYTICS_READER_PASSWORD: ${ANALYTICS_READER_PASSWORD:?set in .env.int05}
+    volumes:
+      - rebaseline_pg_data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/01_init_all.sh:/docker-entrypoint-initdb.d/01_init_all.sh:ro
+      - ./infrastructure/postgres/sql:/docker-entrypoint-initdb.d/sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+    networks: [rebaseline-net]
+
+  redis:
+    image: redis:7.2-alpine
+    hostname: redis
+    restart: unless-stopped
+    ports: ["127.0.0.1:59379:6379"]
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDISCLI_AUTH\""]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set in .env.int05}
+    volumes: [rebaseline_redis_data:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks: [rebaseline-net]
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    hostname: rabbitmq
+    restart: unless-stopped
+    ports: ["127.0.0.1:59672:15672"]
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-swiftlet}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set in .env.int05}
+    volumes:
+      - rebaseline_rabbitmq_data:/var/lib/rabbitmq
+      - ./infrastructure/monitoring/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 15s
+    networks: [rebaseline-net]
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    hostname: mosquitto
+    restart: unless-stopped
+    ports: ["127.0.0.1:59883:1883"]
+    volumes:
+      - ./infrastructure/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_pub -h 127.0.0.1 -p 1883 -t health/check -m ok || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [rebaseline-net]
+
+  management-service:
+    build: {context: ./services/management-service, dockerfile: Dockerfile}
+    hostname: management-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:59001:8001"]
+    environment:
+      <<: *rabbit-env
+      DATABASE_URL: postgresql://management_user:${MANAGEMENT_DB_PASSWORD}@postgres:5432/management_db
+      JWT_SECRET: ${JWT_SECRET:?set in .env.int05}
+      JWT_ALGORITHM: HS256
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: "120"
+      SERVICE_HOST: 0.0.0.0
+      SERVICE_PORT: "8001"
+      IOT_SERVICE_BASE_URL: http://iot-service:8002
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?set in .env.int05}
+      ENVIRONMENT: int05-rebaseline
+      EVENTS_ENABLED: "true"
+      AUTO_APPLY_ADDITIVE_MIGRATIONS: "true"
+    depends_on: {postgres: {condition: service_healthy}}
+    healthcheck: &http-health
+      test: ["CMD", "curl", "--fail", "http://localhost:8001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 15s
+    networks: [rebaseline-net]
+
+  iot-service:
+    build: {context: ./services/iot-service, dockerfile: Dockerfile}
+    hostname: iot-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:59002:8002"]
+    environment:
+      <<: *rabbit-env
+      IOT_DATABASE_URL: postgresql://iot_user:${IOT_DB_PASSWORD}@postgres:5432/iot_db
+      IOT_AUTO_APPLY_MIGRATIONS: "true"
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: "1883"
+      MQTT_AUTO_START: "true"
+      MANAGEMENT_SERVICE_URL: http://management-service:8001
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_TOKEN}
+      IOT_REQUIRE_INTERNAL_AUTH: "true"
+      EVENTS_ENABLED: "true"
+      # IoT only publishes domain events (threshold/offline alerts) and consumes predator events when this is true
+      RABBITMQ_ENABLED: "true"
+      # FR-ALT-07 safety: automation OFF and empty allowlist unless explicitly set in .env.int05.
+      # The MQTT broker binds to 127.0.0.1, so only the local simulator can ever be addressed from this stack.
+      PREDATOR_ALARM_AUTOMATION_ENABLED: ${PREDATOR_ALARM_AUTOMATION_ENABLED:-false}
+      PREDATOR_ALARM_DEVICE_ALLOWLIST: ${PREDATOR_ALARM_DEVICE_ALLOWLIST:-}
+    depends_on:
+      postgres: {condition: service_healthy}
+      mosquitto: {condition: service_healthy}
+      management-service: {condition: service_healthy}
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "curl", "--fail", "http://localhost:8002/health"]
+    networks: [rebaseline-net]
+
+  ai-service:
+    build: {context: ., dockerfile: services/ai-service/Dockerfile}
+    hostname: ai-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:59003:8003"]
+    environment:
+      <<: *rabbit-env
+      AI_DATABASE_URL: postgresql://ai_user:${AI_DB_PASSWORD}@postgres:5432/ai_db
+      AI_AUTO_APPLY_MIGRATIONS: "true"
+      AI_MANAGEMENT_SERVICE_URL: http://management-service:8001
+      AI_METADATA_MANAGEMENT_ENABLED: "true"
+      AI_CAMERA_CONTROL_REQUIRE_AUTH: "true"
+      AI_INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_TOKEN}
+      AI_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/1
+      # AI defaults rabbitmq_enabled=False; without this predator events never reach Notification/IoT.
+      # Demo sessions still do not publish external alerts (ai_demo_publish_external_alerts=False).
+      RABBITMQ_ENABLED: "true"
+      EVENTS_ENABLED: "true"
+      # Owner INT05 acceptance directive: export demo video (SAMPLE_15S/DEMO_VIDEO) line-crossing counts
+      # to NiFi Flow 4 -> analytics_db so Analytics charts populate during local demo sessions.
+      AI_ANALYTICS_INCLUDE_DEMO_COUNTS: ${AI_ANALYTICS_INCLUDE_DEMO_COUNTS:-true}
+      # Default false (safety gate); set true only in local git-ignored .env.int05 when testing demo predator FCM pushes.
+      AI_DEMO_PUBLISH_EXTERNAL_ALERTS: ${AI_DEMO_PUBLISH_EXTERNAL_ALERTS:-false}
+    depends_on:
+      postgres: {condition: service_healthy}
+      management-service: {condition: service_healthy}
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "curl", "--fail", "http://localhost:8003/health"]
+      retries: 10
+      start_period: 25s
+    networks: [rebaseline-net]
+
+  notification-service:
+    build: {context: ./services/notification-service, dockerfile: Dockerfile}
+    hostname: notification-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:59004:8004"]
+    environment:
+      <<: *rabbit-env
+      DATABASE_URL: postgresql://notification_user:${NOTIFICATION_DB_PASSWORD}@postgres:5432/notification_db
+      MANAGEMENT_SERVICE_URL: http://management-service:8001
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_SENDER: ${SMTP_SENDER:-}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
+      FIREBASE_SERVICE_ACCOUNT_PATH: ${FIREBASE_SERVICE_ACCOUNT_PATH:-}
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "curl", "--fail", "http://localhost:8004/health"]
+    networks: [rebaseline-net]
+
+  analytics-service:
+    build: {context: ./services/analytics-service, dockerfile: Dockerfile}
+    hostname: analytics-service
+    restart: unless-stopped
+    ports: ["127.0.0.1:59005:8005"]
+    environment:
+      ANALYTICS_DATABASE_URL: postgresql://analytics_user:${ANALYTICS_DB_PASSWORD}@postgres:5432/analytics_db
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      JWT_SECRET: ${JWT_SECRET}
+    depends_on: {postgres: {condition: service_healthy}}
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "curl", "--fail", "http://localhost:8005/health"]
+    networks: [rebaseline-net]
+
+  gateway:
+    build: {context: ./gateway, dockerfile: Dockerfile}
+    hostname: gateway
+    restart: unless-stopped
+    ports: ["127.0.0.1:59000:8000"]
+    environment:
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_ALGORITHM: HS256
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      MANAGEMENT_SERVICE_URL: http://management-service:8001
+      IOT_SERVICE_URL: http://iot-service:8002
+      AI_SERVICE_URL: http://ai-service:8003
+      NOTIFICATION_SERVICE_URL: http://notification-service:8004
+      ANALYTICS_SERVICE_URL: http://analytics-service:8005
+      ANALYTICS_SERVICE_DEPLOYED: "true"
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN}
+      IOT_INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_TOKEN}
+      AI_INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_TOKEN}
+      NOTIFICATION_INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_TOKEN}
+      ANALYTICS_INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_TOKEN}
+      CORS_ORIGINS: http://localhost:59080,http://127.0.0.1:59080
+    depends_on:
+      redis: {condition: service_healthy}
+      management-service: {condition: service_healthy}
+      iot-service: {condition: service_healthy}
+      ai-service: {condition: service_healthy}
+    healthcheck:
+      <<: *http-health
+      test: ["CMD", "curl", "--fail", "http://localhost:8000/health"]
+    networks: [rebaseline-net]
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ""
+        VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY:-}
+        VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN:-}
+        VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID:-}
+        VITE_FIREBASE_MESSAGING_SENDER_ID: ${VITE_FIREBASE_MESSAGING_SENDER_ID:-}
+        VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID:-}
+        VITE_FIREBASE_VAPID_KEY: ${VITE_FIREBASE_VAPID_KEY:-}
+    hostname: frontend
+    restart: unless-stopped
+    ports: ["127.0.0.1:59080:80"]
+    volumes:
+      # Local-only attraction MP3s (redistribution rights unconfirmed): never copied into Git or the image.
+      - ${INT05_AUDIO_DIR:?set in .env.int05}:/usr/share/nginx/html/audio:ro
+    depends_on: {gateway: {condition: service_healthy}}
+    networks: [rebaseline-net]
+
+  esp32-simulator:
+    # Same IoT image as iot-service (built by this project; no dependency on another stack's image).
+    build: {context: ./services/iot-service, dockerfile: Dockerfile}
+    hostname: esp32-simulator
+    restart: unless-stopped
+    environment:
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: "1883"
+      DEVICE_ID: SWC-DEMO-NODE-001
+      SIM_FAULT_MODE: ${SIM_FAULT_MODE:-}  # test knob, e.g. alarm=FAILED or alarm=NOACK
+    volumes:
+      - ./firmware/esp32_simulator.py:/app/esp32_simulator.py:ro
+    command: ["python", "-u", "/app/esp32_simulator.py"]
+    healthcheck: {disable: true}  # serves no HTTP; the inherited IoT curl check was a false "unhealthy"
+    depends_on:
+      mosquitto: {condition: service_healthy}
+      iot-service: {condition: service_healthy}
+    networks: [rebaseline-net]
+
+  mail-sink:
+    # Test-only SMTP sink (profile "test"): prints received mail to its log, relays nothing to the Internet.
+    profiles: ["test"]
+    build: {context: ./services/notification-service, dockerfile: Dockerfile}
+    hostname: mail-sink
+    restart: "no"
+    command: ["python", "-u", "-W", "ignore", "-m", "smtpd", "-n", "-c", "DebuggingServer", "0.0.0.0:1025"]
+    healthcheck: {disable: true}
+    networks: [rebaseline-net]
+
+  nifi:
+    image: apache/nifi:1.25.0
+    hostname: nifi
+    restart: unless-stopped
+    ports: ["127.0.0.1:59443:8443"]
+    environment:
+      SINGLE_USER_CREDENTIALS_USERNAME: ${NIFI_USERNAME:-swiftlet_nifi}
+      SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD:?set in .env.int05 (min 12 chars)}
+      NIFI_WEB_HTTPS_PORT: "8443"
+      NIFI_WEB_PROXY_HOST: "localhost:59443,127.0.0.1:59443"
+      NIFI_JVM_HEAP_INIT: 512m
+      NIFI_JVM_HEAP_MAX: 1g
+    mem_limit: 2g
+    volumes:
+      - r3_nifi_conf:/opt/nifi/nifi-current/conf
+      - r3_nifi_state:/opt/nifi/nifi-current/state
+      - r3_nifi_flowfile:/opt/nifi/nifi-current/flowfile_repository
+      - r3_nifi_content:/opt/nifi/nifi-current/content_repository
+      - r3_nifi_provenance:/opt/nifi/nifi-current/provenance_repository
+    depends_on:
+      management-service: {condition: service_healthy}
+      analytics-service: {condition: service_healthy}
+    networks: [rebaseline-net]
+
+  # INT04-C Parity: Prometheus Operational Metrics & Alert Rules
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    hostname: prometheus
+    restart: unless-stopped
+    ports: ["127.0.0.1:${INT05_PROMETHEUS_PORT:-59090}:9090"]
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+      - "--web.enable-lifecycle"
+    volumes:
+      - ./infrastructure/monitoring/prometheus/prometheus.int04.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/monitoring/prometheus/alerts.int04.yml:/etc/prometheus/alerts.yml:ro
+      - rebaseline_prometheus_data:/prometheus
+    depends_on:
+      gateway: {condition: service_healthy}
+      analytics-service: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks: [rebaseline-net]
+
+  # INT04-C Parity: Grafana Operational Monitoring Dashboard (provisioned datasource + overview)
+  grafana:
+    image: grafana/grafana:10.4.0
+    hostname: grafana
+    restart: unless-stopped
+    ports: ["127.0.0.1:${INT05_GRAFANA_PORT:-59300}:3000"]
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set in .env.int05}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    volumes:
+      - rebaseline_grafana_data:/var/lib/grafana
+      - ./infrastructure/monitoring/grafana/provisioning/datasources/prometheus.int04.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ./infrastructure/monitoring/grafana/provisioning/dashboards/dashboards.int04.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      - ./infrastructure/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      prometheus: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks: [rebaseline-net]
+
+volumes:
+  rebaseline_pg_data:
+  rebaseline_redis_data:
+  rebaseline_rabbitmq_data:
+  r3_nifi_conf:
+  r3_nifi_state:
+  r3_nifi_flowfile:
+  r3_nifi_content:
+  r3_nifi_provenance:
+  rebaseline_prometheus_data:
+  rebaseline_grafana_data:
+
+networks:
+  rebaseline-net:
+    driver: bridge
