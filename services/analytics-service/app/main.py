@@ -15,6 +15,7 @@ from prometheus_fastapi_instrumentator import Instrumentator, routing as pfi_rou
 
 from app.alerting import run_analytics_monitor
 from app.api.health import router as health_router
+from app.api.ingest import router as ingest_router
 from app.api.summary import router as summary_router
 from app.api.trends import router as trends_router
 from app.config import settings
@@ -100,8 +101,9 @@ async def invalid_period_handler(request: Request, exc: InvalidPeriodError):
     )
 
 
-# Include Routers (CP9 OLAP + PR #29 Operational Analytics)
+# Include Routers (CP9 OLAP + PR #29 Operational Analytics + INT04 Internal ETL Ingest)
 app.include_router(health_router)
+app.include_router(ingest_router)
 app.include_router(summary_router)
 app.include_router(trends_router)
 app.include_router(operational_router)
