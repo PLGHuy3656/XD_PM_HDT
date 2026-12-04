@@ -2370,12 +2370,22 @@ async def proxy_notifications_root(
 ) -> Response:
     """List notifications. Requires caller's own userId (alertId-only queries forbidden for non-admins)."""
     _check_path_security(request, "")
-    user_id = verify_notification_user_query(request, current_user)
+    verify_notification_user_query(request, current_user)
 
-    # Canonicalize query: ensure upstream Notification receives userId
-    query_dict = dict(request.query_params)
-    query_dict.pop("user_id", None)
-    query_dict["userId"] = user_id
+    # Notification scopes by the forwarded JWT and only consumes these two filters.
+    query_dict = {}
+    limit = request.query_params.get("limit")
+    if limit is not None:
+        try:
+            parsed_limit = int(limit)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail="Invalid notification limit") from error
+        if not 1 <= parsed_limit <= 100:
+            raise HTTPException(status_code=400, detail="Invalid notification limit")
+        query_dict["limit"] = parsed_limit
+    unread_only = request.query_params.get("unread_only")
+    if unread_only is not None:
+        query_dict["unread_only"] = unread_only
     canonical_qs = urllib.parse.urlencode(query_dict)
 
     return await proxy_handler.forward(

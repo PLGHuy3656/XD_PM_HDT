@@ -13,8 +13,8 @@ def test_notification_list_forwards_to_service_path_with_caller_token(repro_test
     resp = client.get(f"/api/v1/notifications?userId={OWNER_A_ID}", headers=headers)
     assert resp.status_code == 200, resp.text
     echoed = resp.json()["echo"]
-    assert "/api/notifications?" in echoed and "/api/v1/notifications" not in echoed
-    assert f"userId={OWNER_A_ID}" in echoed
+    assert echoed.endswith("/api/notifications")
+    assert "userId=" not in echoed
 
 
 def test_notification_list_still_rejects_other_users_id(repro_test_env):  # noqa: F811
