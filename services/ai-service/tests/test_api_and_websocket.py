@@ -29,6 +29,11 @@ from swiftletcare_ai.snapshot import SnapshotStore
 from swiftletcare_ai.video_source import ListFrameSource
 
 
+@pytest.fixture(autouse=True)
+def disable_configured_cameras(monkeypatch):
+    """These tests register their own synthetic cameras and never load deployment cameras."""
+    monkeypatch.setenv("AI_LOAD_CONFIGURED_CAMERAS", "false")
+
 def _make_synthetic_manager(tmp_path: Path) -> AIRuntimeManager:
     snap_dir = tmp_path / "snapshots"
     snap_store = SnapshotStore(directory=str(snap_dir), public_base_url="")
