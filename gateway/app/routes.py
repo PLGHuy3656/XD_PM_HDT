@@ -2343,7 +2343,8 @@ async def proxy_notifications_root(
     return await proxy_handler.forward(
         request=request,
         upstream_base_url=settings.notification_service_url,
-        upstream_path="/api/v1/notifications",
+        # INT05-R3: Notification Service serves /api/notifications and scopes by the forwarded JWT
+        upstream_path="/api/notifications",
         timeout=settings.notification_timeout_seconds,
         canonical_query=canonical_qs,
     )
