@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     source_event_id UUID NOT NULL UNIQUE,
     event_type VARCHAR(150) NOT NULL,
     source VARCHAR(20) NOT NULL CHECK (source IN ('IOT', 'AI', 'SYSTEM')),
-    severity VARCHAR(20) NOT NULL CHECK (severity IN ('CRITICAL', 'WARNING', 'INFO')),
+    severity VARCHAR(20) NOT NULL CHECK (severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW')),
     status VARCHAR(20) NOT NULL DEFAULT 'OPEN'
         CHECK (status IN ('OPEN', 'ACKNOWLEDGED', 'RESOLVED')),
     farm_id VARCHAR(64) NOT NULL,
@@ -101,6 +101,27 @@ CREATE TABLE IF NOT EXISTS alerts (
 
 CREATE INDEX IF NOT EXISTS idx_alerts_farm_created ON alerts (farm_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_alerts_farm_status ON alerts (farm_id, status);
+
+-- 003: align alert severity with the Analytics/Web 4-level scale (idempotent for DBs created with 002)
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'alerts_severity_check'
+               AND pg_get_constraintdef(oid) LIKE '%WARNING%') THEN
+        ALTER TABLE alerts DROP CONSTRAINT alerts_severity_check;
+        UPDATE alerts SET severity = CASE
+            WHEN severity = 'CRITICAL' THEN 'CRITICAL'
+            WHEN event_type IN ('iot.command.failed', 'iot.device.offline', 'device.offline',
+                                'device.sensor.timeout', 'device.actuator.failed') THEN 'HIGH'
+            WHEN severity = 'INFO' THEN 'LOW'
+            ELSE 'MEDIUM' END;
+        ALTER TABLE alerts ADD CONSTRAINT alerts_severity_check
+            CHECK (severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW'));
+    END IF;
+END $$;
+
+INSERT INTO schema_migrations (version, description)
+VALUES ('003_alert_severity_scale', 'Alert severity CRITICAL/HIGH/MEDIUM/LOW')
+ON CONFLICT (version) DO NOTHING;
 
 INSERT INTO schema_migrations (version, description)
 VALUES ('002_alerts_lifecycle', 'Alert lifecycle OPEN/ACKNOWLEDGED/RESOLVED (BR-10)')

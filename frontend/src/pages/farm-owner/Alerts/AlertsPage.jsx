@@ -188,7 +188,7 @@ function AlertsPage() {
               <AlertList
                 alerts={filteredAlerts}
                 selectedAlertId={selectedAlertId}
-                onSelectAlert={(alert) => setSelectedAlertId(alert.id)}
+                onViewDetail={(alert) => setSelectedAlertId(alert.id)}
                 onAcknowledge={handleAcknowledge}
                 onResolve={handleResolve}
               />

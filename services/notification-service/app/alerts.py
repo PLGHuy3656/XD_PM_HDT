@@ -33,11 +33,14 @@ ALERTABLE_EVENT_TYPES = set(STARTED_TO_RECOVERED.values()) | {
     "device.sensor.timeout",
     "device.actuator.failed",
 }
+# Same 4-level scale as Analytics (fact_alerts_hourly critical/high/medium/low) and the Web alert filters.
 _SEVERITY_ALIASES = {
-    "CRITICAL": "CRITICAL", "DANGER": "CRITICAL", "HIGH": "CRITICAL",
-    "WARNING": "WARNING", "WARN": "WARNING", "MEDIUM": "WARNING",
-    "INFO": "INFO", "LOW": "INFO",
+    "CRITICAL": "CRITICAL", "DANGER": "CRITICAL",
+    "HIGH": "HIGH",
+    "MEDIUM": "MEDIUM", "WARNING": "MEDIUM", "WARN": "MEDIUM",
+    "LOW": "LOW", "INFO": "LOW",
 }
+_HIGH_EVENTS = {"iot.command.failed", "iot.device.offline", "device.offline", "device.sensor.timeout", "device.actuator.failed"}
 _COLUMNS = (
     "id, source_event_id, event_type, source, severity, status, farm_id, zone_id, device_id, camera_id, "
     "title, message, data, created_at, updated_at, acknowledged_at, acknowledged_by, resolved_at, "
@@ -51,7 +54,18 @@ def alert_severity(event_type: str, data: dict) -> str:
         return explicit
     if event_type in ("ai.predator.detected", "ai.threat.detected"):
         return "CRITICAL"
-    return "WARNING"
+    if event_type in _HIGH_EVENTS:
+        return "HIGH"
+    return "MEDIUM"
+
+
+def _confidence_percent(data: dict) -> float | None:
+    raw = data.get("confidence")
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return round(val * 100, 1) if val <= 1 else round(val, 1)
 
 
 def _row_to_alert(r: tuple) -> dict[str, Any]:
@@ -71,6 +85,10 @@ def _row_to_alert(r: tuple) -> dict[str, Any]:
         "zoneName": data.get("zoneName"),
         "deviceId": r[8],
         "cameraId": r[9],
+        "deviceName": data.get("deviceName") or r[8] or r[9],
+        "confidence": _confidence_percent(data),
+        "value": data.get("value"),
+        "threshold": data.get("threshold"),
         "title": r[10],
         "description": r[11],
         "timestamp": iso(r[13]),
@@ -148,7 +166,7 @@ def _get(alert_id: str) -> dict:
 async def list_alerts(
     farm_id: str | None = Query(default=None, alias="farmId", max_length=64),
     status_: str | None = Query(default=None, alias="status", pattern="^(OPEN|ACKNOWLEDGED|RESOLVED)$"),
-    severity: str | None = Query(default=None, pattern="^(CRITICAL|WARNING|INFO)$"),
+    severity: str | None = Query(default=None, pattern="^(CRITICAL|HIGH|MEDIUM|LOW)$"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     authorization: str | None = Header(default=None),
