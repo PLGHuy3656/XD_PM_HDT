@@ -105,8 +105,11 @@ def test_ai_runtime_manager_synthetic_end_to_end_pipeline(tmp_path: Path):
     assert latest_det is not None
     assert latest_det.frameId == 5
     assert latest_det.frame.to_dict() == {"width": 300, "height": 200}
-    assert len(latest_det.detections) == 1
-    assert latest_det.detections[0].trackId is not None
+    # The final frame has one fresh bird plus confirmed display-only holds.
+    # The count and event assertions above/below ensure holds are not re-counted.
+    assert sorted(d.cls for d in latest_det.detections) == ["snake", "swiftlet", "swiftlet"]
+    assert all(d.trackId is not None for d in latest_det.detections)
+    assert any(d.cls == "swiftlet" and d.bbox.x1 == 120.0 for d in latest_det.detections)
 
     events = manager.state_store.list_events("CAM-SYN-01")
     assert len(events) == 1
