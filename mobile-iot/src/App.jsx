@@ -22,7 +22,7 @@ import EnvironmentPage from './pages/EnvironmentPage.jsx'
 import DevicesPage from './pages/DevicesPage.jsx'
 import AlertsPage from './pages/AlertsPage.jsx'
 
-function normalizeTelemetry(raw) {
+function normalizeTelemetry(raw, presence = null) {
   if (!raw) return null
   const metrics = raw.metrics || {
     temperature: raw.temperature ?? null,
@@ -36,18 +36,24 @@ function normalizeTelemetry(raw) {
     heater: Boolean(raw.heater),
     alarm: Boolean(raw.alarm),
   }
-  const state = raw.state || {
-    mode: raw.mode || 'AUTO',
-    networkRssi: raw.networkRssi ?? raw.rssi ?? null,
-    freeHeap: raw.freeHeap ?? null,
+  const state = {
+    mode: raw.state?.mode || raw.mode || 'AUTO',
+    networkRssi: raw.state?.networkRssi ?? raw.networkRssi ?? raw.rssi ?? null,
+    freeHeap: raw.state?.freeHeap ?? presence?.freeHeap ?? raw.freeHeap ?? null,
   }
+  const sensors = raw.metricSources || raw.provenance?.sensors || {}
+  const onlineFromPresence = presence?.status ? presence.status === 'ONLINE' : raw.online !== false
   return {
-    online: raw.online !== false,
-    timestamp: raw.timestamp || raw.recorded_at || new Date().toISOString(),
+    online: onlineFromPresence,
+    presenceStatus: presence?.status || (onlineFromPresence ? 'ONLINE' : 'OFFLINE'),
+    timestamp: raw.receivedAt || raw.received_at || raw.timestamp || raw.recorded_at || null,
     metrics,
     actuators,
     state,
-    provenance: raw.provenance || { source: 'MIXED', sensors: {} },
+    provenance: {
+      source: raw.provenance?.source || 'MIXED',
+      sensors,
+    },
   }
 }
 
@@ -85,7 +91,31 @@ export default function App() {
     return inFarm || devices[0]
   }, [devices, selectedFarmId, selectedZoneId])
 
-  const activeDeviceId = activeDevice?.device_id || activeDevice?.id || 'SWC-DEMO-NODE-001'
+  const activeDeviceId =
+    activeDevice?.device_code ||
+    activeDevice?.device_id ||
+    activeDevice?.node_id ||
+    activeDevice?.id ||
+    'SWC-DEMO-NODE-001'
+
+  /* ---------- Reload Zones when user switches Farm ---------- */
+  useEffect(() => {
+    if (!user || demoMode || !selectedFarmId) return
+    let cancelled = false
+    iotApi
+      .getZones(selectedFarmId)
+      .then((zoneList) => {
+        if (cancelled) return
+        setZones(zoneList)
+        setSelectedZoneId((prev) =>
+          zoneList.some((z) => String(z.id) === String(prev)) ? prev : zoneList[0]?.id || ''
+        )
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [user, demoMode, selectedFarmId])
 
   /* ---------- Load Farms / Zones / Devices ---------- */
   useEffect(() => {
@@ -170,19 +200,28 @@ export default function App() {
     setRefreshing(true)
     try {
       const hours = timeRange === '6h' ? 6 : timeRange === '7d' ? 168 : 24
-      const [latest, hist] = await Promise.all([
+      const [latest, hist, presenceAll] = await Promise.all([
         iotApi.getDeviceLatestTelemetry(activeDeviceId).catch(() => null),
         iotApi.getDeviceHistory(activeDeviceId, hours).catch(() => []),
+        iotApi.getPresence().catch(() => null),
       ])
+      const presenceList = Array.isArray(presenceAll)
+        ? presenceAll
+        : presenceAll?.devices || presenceAll?.items || []
+      const devicePresence = presenceList.find(
+        (p) => String(p.deviceId || p.device_id) === String(activeDeviceId)
+      )
       if (latest) {
-        setTelemetry(normalizeTelemetry(latest))
+        setTelemetry(normalizeTelemetry(latest, devicePresence))
       } else {
-        setTelemetry((prev) => (prev ? { ...prev, online: false } : { online: false, metrics: {}, actuators: {}, state: {} }))
+        setTelemetry((prev) =>
+          prev ? { ...prev, online: false } : { online: false, metrics: {}, actuators: {}, state: {} }
+        )
       }
       if (Array.isArray(hist) && hist.length > 0) {
         setHistory(
           hist.map((row) => ({
-            timestamp: row.timestamp || row.recorded_at,
+            timestamp: row.receivedAt || row.received_at || row.timestamp || row.recorded_at,
             temperature: row.metrics?.temperature ?? row.temperature ?? null,
             humidity: row.metrics?.humidity ?? row.humidity ?? null,
             co2: row.metrics?.co2 ?? row.co2 ?? null,
