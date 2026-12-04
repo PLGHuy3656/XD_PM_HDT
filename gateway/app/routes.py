@@ -1044,23 +1044,55 @@ async def proxy_iot_device_commands(
 
 @router.get(
     "/api/iot/commands/{command_id}",
-    tags=["IoT - Commands (Locked for non-admin)"],
-    summary="Query command lifecycle status (Locked for non-admin pending command resolver)",
+    tags=["IoT - Commands"],
+    summary="Query command lifecycle status (non-admins: authorized via the command's device)",
 )
 async def proxy_iot_command_status(
     request: Request,
     command_id: str,
     current_user: Dict[str, Any] = Depends(require_any_authenticated),
 ) -> Response:
-    """Command lifecycle state. Locked for non-admins pending command-to-device resolver."""
+    """Command lifecycle state (INT05-R3 command-to-device resolver).
+
+    Non-admins: the command is looked up with the trusted service credential, then access to its
+    deviceId is verified via Management (owner / assigned technician). Unknown and other-tenant
+    commands both return the same 403 so a guessed command id reveals nothing.
+    """
     path = f"commands/{command_id}"
     _check_path_security(request, path)
     roles = current_user.get("roles") or []
     if "ADMIN" not in roles:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Forbidden: Command status query is restricted to ADMIN pending command-to-device resolver",
-        )
+        denied = HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden: command not accessible")
+        client = getattr(request.app.state, "http_client", None) or httpx.AsyncClient()
+        try:
+            lookup = await client.get(
+                f"{settings.iot_service_url.rstrip('/')}/api/iot/{path}",
+                headers={
+                    **internal_service_headers_for(settings.iot_service_url),
+                    "X-Correlation-ID": getattr(request.state, "correlation_id", "unknown-cid"),
+                },
+                timeout=settings.iot_timeout_seconds,
+            )
+        except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                                detail="Service Unavailable: command resolver unreachable") from exc
+        if lookup.status_code >= 500:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                                detail=f"Service Unavailable: IoT Service error ({lookup.status_code})")
+        if lookup.status_code != status.HTTP_200_OK:
+            raise denied
+        try:
+            device_id = str(lookup.json().get("deviceId") or "")
+        except ValueError:
+            device_id = ""
+        if not device_id:
+            raise denied
+        try:
+            await resolve_device_access(device_id, request)
+        except HTTPException as exc:
+            if exc.status_code in (status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND):
+                raise denied from exc
+            raise
 
     return await proxy_handler.forward(
         request=request,
@@ -1253,25 +1285,30 @@ async def proxy_iot_devices_presence_global(
 
 @router.get(
     "/api/v1/ai/cameras",
-    tags=["AI Service - Cameras (Locked for non-admin)"],
-    summary="List AI cameras (Locked for non-admin pending TV2 farm-scoped filtering)",
+    tags=["AI Service - Cameras"],
+    summary="List AI cameras (non-admins: mandatory farmId, verified farm access)",
 )
 async def proxy_ai_cameras(
     request: Request,
     current_user: Dict[str, Any] = Depends(require_any_authenticated),
 ) -> Response:
-    """List AI cameras. Locked for non-admins pending TV2 farm-scoped camera filtering."""
+    """List AI cameras. Non-admins must pass a farmId they own or are assigned to (INT05-R3);
+    AI Service then filters by camera metadata farmId and drops cameras whose farm is unresolved."""
     _check_path_security(request, "cameras")
     farm_id = extract_param_safe(request, ["farm_id", "farmId"])
 
     roles = current_user.get("roles") or []
     if "ADMIN" not in roles:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Forbidden: AI camera listing is temporarily locked for non-admins pending TV2 farm-scoped camera filtering",
-        )
+        if not farm_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: 'farmId' parameter required for non-admin camera listing",
+            )
+        farm_id = await resolve_farm_access(farm_id, request)
+        if not farm_id:  # never forward an unfiltered list for a non-admin
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden: farm not resolvable")
 
-    canonical_qs = f"farm_id={farm_id}" if farm_id else ""
+    canonical_qs = urllib.parse.urlencode({"farm_id": farm_id}) if farm_id else ""
 
     return await proxy_handler.forward(
         request=request,
