@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import uuid
 import hashlib
 import logging
 import os
@@ -2423,6 +2424,50 @@ async def proxy_notifications_item_read_locked(
 
 
 @router.post(
+    "/api/v1/notifications/fcm-tokens",
+    tags=["Notification - User Devices"],
+    summary="Register caller's FCM web/mobile push token (user derived from JWT)",
+)
+async def proxy_notifications_fcm_tokens_post(
+    request: Request,
+    current_user: Dict[str, Any] = Depends(require_any_authenticated),
+) -> Response:
+    """INT03-R2 (Inherited from INT04): Register FCM token for the authenticated caller only."""
+    _check_path_security(request, "")
+    await verify_fcm_device_registration(request, current_user)
+
+    return await proxy_handler.forward(
+        request=request,
+        upstream_base_url=settings.notification_service_url,
+        upstream_path="/api/notifications/fcm-tokens",
+        timeout=settings.notification_timeout_seconds,
+        canonical_query="",
+    )
+
+
+@router.delete(
+    "/api/v1/notifications/fcm-tokens",
+    tags=["Notification - User Devices"],
+    summary="Unregister caller's FCM push token (logout / opt-out)",
+)
+async def proxy_notifications_fcm_tokens_delete(
+    request: Request,
+    current_user: Dict[str, Any] = Depends(require_any_authenticated),
+) -> Response:
+    """INT03-R2 (Inherited from INT04): Unregister FCM token for the authenticated caller only."""
+    _check_path_security(request, "")
+    await verify_fcm_device_registration(request, current_user)
+
+    return await proxy_handler.forward(
+        request=request,
+        upstream_base_url=settings.notification_service_url,
+        upstream_path="/api/notifications/fcm-tokens",
+        timeout=settings.notification_timeout_seconds,
+        canonical_query="",
+    )
+
+
+@router.post(
     "/api/v1/devices",
     tags=["Notification - User Devices"],
     summary="Register user FCM device with identity validation",
@@ -2621,4 +2666,111 @@ async def proxy_analytics_trends_global(
         upstream_path="/api/v1/analytics/trends",
         timeout=settings.analytics_timeout_seconds,
         canonical_query=canonical_qs,
+    )
+
+
+# =============================================================================
+# INT03-R1 (Inherited from INT04): Owner Inspection Requests
+# Explicit routes only (default-deny preserved). Management re-checks farm
+# ownership, technician assignment and state transitions; ids validated as UUID.
+# =============================================================================
+
+_INSPECTION_ACTIONS = {"accept", "start", "complete", "cancel", "assign"}
+
+
+def _inspection_id_or_404(request_id: str) -> str:
+    if not is_valid_uuid(request_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Inspection request not found")
+    return str(uuid.UUID(request_id))
+
+
+@router.get(
+    "/api/inspection-requests",
+    tags=["Management - Inspection Requests"],
+    summary="List inspection requests visible to the caller (scoped by Management)",
+)
+async def proxy_inspection_requests_list(
+    request: Request,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "FARM_OWNER", "TECHNICIAN")),
+) -> Response:
+    _check_path_security(request, "inspection-requests")
+    allowed = {"status", "farm_id", "unassigned", "limit"}
+    pairs = [(k, v) for k, v in request.query_params.multi_items() if k in allowed]
+    return await proxy_handler.forward(
+        request=request,
+        upstream_base_url=settings.management_service_url,
+        upstream_path="/api/inspection-requests",
+        timeout=settings.management_timeout_seconds,
+        canonical_query=urllib.parse.urlencode(pairs),
+    )
+
+
+@router.post(
+    "/api/inspection-requests",
+    tags=["Management - Inspection Requests"],
+    summary="Farm Owner creates an inspection request for an owned, approved farm",
+)
+async def proxy_inspection_requests_create(
+    request: Request,
+    current_user: Dict[str, Any] = Depends(require_roles("FARM_OWNER")),
+) -> Response:
+    _check_path_security(request, "inspection-requests")
+    return await proxy_handler.forward(
+        request=request,
+        upstream_base_url=settings.management_service_url,
+        upstream_path="/api/inspection-requests",
+        timeout=settings.management_timeout_seconds,
+    )
+
+
+@router.get(
+    "/api/inspection-requests/{request_id}",
+    tags=["Management - Inspection Requests"],
+    summary="Inspection request detail with history (scoped by Management, 404 out of scope)",
+)
+async def proxy_inspection_request_detail(
+    request: Request,
+    request_id: str,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "FARM_OWNER", "TECHNICIAN")),
+) -> Response:
+    rid = _inspection_id_or_404(request_id)
+    _check_path_security(request, f"inspection-requests/{rid}")
+    return await proxy_handler.forward(
+        request=request,
+        upstream_base_url=settings.management_service_url,
+        upstream_path=f"/api/inspection-requests/{rid}",
+        timeout=settings.management_timeout_seconds,
+    )
+
+
+@router.post(
+    "/api/inspection-requests/{request_id}/{action}",
+    tags=["Management - Inspection Requests"],
+    summary="Inspection request transition: accept|start|complete (Technician), cancel (Owner), assign (Admin)",
+)
+async def proxy_inspection_request_action(
+    request: Request,
+    request_id: str,
+    action: str,
+    current_user: Dict[str, Any] = Depends(require_roles("ADMIN", "FARM_OWNER", "TECHNICIAN")),
+) -> Response:
+    if action not in _INSPECTION_ACTIONS:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+    roles = set(current_user.get("roles") or [])
+    required = {
+        "accept": "TECHNICIAN",
+        "start": "TECHNICIAN",
+        "complete": "TECHNICIAN",
+        "cancel": "FARM_OWNER",
+        "assign": "ADMIN",
+    }[action]
+    if required not in roles:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role permissions")
+    rid = _inspection_id_or_404(request_id)
+    _check_path_security(request, f"inspection-requests/{rid}/{action}")
+    return await proxy_handler.forward(
+        request=request,
+        upstream_base_url=settings.management_service_url,
+        upstream_path=f"/api/inspection-requests/{rid}/{action}",
+        timeout=settings.management_timeout_seconds,
     )

@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from app.routes.auth_routes import router as auth_router
 from app.routes.device_routes import camera_router, router as device_router
 from app.routes.farm_routes import router as farm_router
+from app.routes.inspection_routes import router as inspection_router
 from app.routes.internal_routes import router as internal_router
 from app.routes.technician_routes import router as technician_router
 from app.routes.technician_installation_routes import (
@@ -27,6 +28,7 @@ app.include_router(device_router)
 app.include_router(camera_router)
 app.include_router(technician_router)
 app.include_router(technician_installation_router)
+app.include_router(inspection_router)
 app.include_router(user_router)
 
 # Internal Service-to-Service Router (CP11.4-B1-R2-MGMT)

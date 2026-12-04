@@ -1,0 +1,65 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    environment: int04
+    cluster: swiftletcare-int04
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["prometheus:9090"]
+        labels:
+          service: prometheus
+
+  - job_name: gateway
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["gateway:8000"]
+        labels:
+          service: gateway
+
+  - job_name: management-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["management-service:8001"]
+        labels:
+          service: management-service
+
+  - job_name: iot-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["iot-service:8002"]
+        labels:
+          service: iot-service
+
+  - job_name: ai-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["ai-service:8003"]
+        labels:
+          service: ai-service
+
+  - job_name: notification-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["notification-service:8004"]
+        labels:
+          service: notification-service
+
+  - job_name: analytics-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["analytics-service:8005"]
+        labels:
+          service: analytics-service
+
+  - job_name: rabbitmq
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["rabbitmq:15692"]
+        labels:
+          service: rabbitmq

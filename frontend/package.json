@@ -17,6 +17,7 @@
     "test:all": "npm test && npm run test:live-auth && npm run test:farm-owner && npm run test:technician && npm run test:admin && npm run test:e2e"
   },
   "dependencies": {
+    "firebase": "^13.4.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-router-dom": "^7.18.4"
