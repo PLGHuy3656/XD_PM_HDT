@@ -18,10 +18,12 @@ from prometheus_fastapi_instrumentator import (
 from app import __version__
 from app.api import (
     analyze_router,
+    audio_router,
     cameras_router,
     events_router,
     health_router,
     runtime_control_router,
+    sessions_router,
     snapshots_router,
 )
 from app.config import AI_PIPELINE_DIR, load_pipeline_config, load_runtime_cameras, settings
@@ -112,7 +114,6 @@ def create_app(
             try:
                 await application.state.domain_event_publisher.connect()
             except Exception as exc:
-                # Log and allow service to continue running even if RabbitMQ is temporarily unreachable
                 logger.error("Failed to connect RabbitMQ producer during startup: %s", exc)
 
         if should_load_cameras:
@@ -160,7 +161,9 @@ def create_app(
     application.include_router(events_router)
     application.include_router(snapshots_router)
     application.include_router(analyze_router)
+    application.include_router(audio_router)
     application.include_router(runtime_control_router)
+    application.include_router(sessions_router)
     application.include_router(ws_router)
 
     inst = Instrumentator(

@@ -99,6 +99,18 @@ def validate_path_security(request: Request, path: str = "") -> None:
             )
 
 
+def internal_service_headers_for(upstream_base_url: str) -> dict[str, str]:
+    """Trusted service-to-service credential for upstreams that require X-Internal-Service-Key."""
+    base = upstream_base_url.rstrip("/")
+    key = (settings.iot_internal_service_key or "").strip()
+    if key and base == settings.iot_service_url.rstrip("/"):
+        return {"X-Internal-Service-Key": key}
+    ai_key = (settings.ai_internal_service_key or "").strip()
+    if ai_key and base == settings.ai_service_url.rstrip("/"):
+        return {"X-Internal-Service-Key": ai_key}
+    return {}
+
+
 def extract_hop_by_hop_headers(raw_headers: list[tuple[bytes, bytes]]) -> Set[str]:
     """Extracts standard hop-by-hop headers plus all headers dynamically listed
 
@@ -176,6 +188,11 @@ class ReverseProxyHandler:
             ):
                 continue
             forward_headers.append((k, v))
+
+        # Authenticate the Gateway to upstreams requiring X-Internal-Service-Key
+        internal_key_headers = internal_service_headers_for(upstream_base_url)
+        for hk, hv in internal_key_headers.items():
+            forward_headers.append((hk.lower().encode("latin1"), hv.encode("latin1")))
 
         # Inject trusted tracing & proxy headers
         forward_headers.append((b"x-correlation-id", correlation_id.encode("latin1")))
