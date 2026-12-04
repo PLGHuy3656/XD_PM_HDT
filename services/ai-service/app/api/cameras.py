@@ -160,10 +160,9 @@ def get_analytics_counts_snapshot(
         fallback_farm = cam_status.farmId if cam_status else None
         fallback_zone = cam_status.zoneId if cam_status else None
         if not fallback_farm or not fallback_zone:
-            meta = default_camera_metadata_resolver.resolve_camera_metadata(cam_id)
-            if meta:
-                fallback_farm = fallback_farm or meta.farm_id
-                fallback_zone = fallback_zone or meta.zone_id
+            meta_farm, meta_zone = default_camera_metadata_resolver.resolve(cam_id)
+            fallback_farm = fallback_farm or meta_farm
+            fallback_zone = fallback_zone or meta_zone
 
         history = state_store.get_count_history(cam_id, limit=limit)
         for cu in history:
