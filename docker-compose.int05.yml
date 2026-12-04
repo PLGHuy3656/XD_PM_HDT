@@ -182,6 +182,7 @@ services:
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-1025}
       SMTP_SENDER: ${SMTP_SENDER:-}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
       FIREBASE_SERVICE_ACCOUNT_PATH: ${FIREBASE_SERVICE_ACCOUNT_PATH:-}
     depends_on:
       postgres: {condition: service_healthy}
@@ -267,6 +268,16 @@ services:
     depends_on:
       mosquitto: {condition: service_healthy}
       iot-service: {condition: service_healthy}
+    networks: [rebaseline-net]
+
+  mail-sink:
+    # Test-only SMTP sink (profile "test"): prints received mail to its log, relays nothing to the Internet.
+    profiles: ["test"]
+    build: {context: ./services/notification-service, dockerfile: Dockerfile}
+    hostname: mail-sink
+    restart: "no"
+    command: ["python", "-u", "-W", "ignore", "-m", "smtpd", "-n", "-c", "DebuggingServer", "0.0.0.0:1025"]
+    healthcheck: {disable: true}
     networks: [rebaseline-net]
 
   nifi:

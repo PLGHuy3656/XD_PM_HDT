@@ -442,15 +442,25 @@ def delete_push_subscription(user_id: str, endpoint: str) -> None:
 
 
 def get_user_email(user_id: str) -> tuple[str, str] | None:
-    with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT email, full_name FROM users WHERE id = %s",
-                (UUID(user_id),),
-            )
-            row = cur.fetchone()
+    """INT05-R3: users live in management_db, so resolve the contact via Management's internal API.
 
-    return (row[0], row[1]) if row else None
+    Returns None (delivery skipped) for unknown or non-ACTIVE users; raises on transport errors or 5xx so
+    the delivery worker retries with backoff. The address is used for this send only and never persisted.
+    """
+    import httpx
+
+    from app.config import settings
+
+    url = f"{settings.management_service_url.rstrip('/')}/internal/v1/users/{UUID(user_id)}/contact"
+    headers = {"X-Internal-Service-Key": settings.internal_service_token} if settings.internal_service_token else {}
+    resp = httpx.get(url, headers=headers, timeout=5.0)
+    if resp.status_code == 404:
+        return None
+    resp.raise_for_status()
+    body = resp.json()
+    if body.get("status") != "ACTIVE" or not body.get("email"):
+        return None
+    return body["email"], body.get("fullName") or ""
 
 
 def get_push_subscriptions(user_id: str) -> list[dict]:
