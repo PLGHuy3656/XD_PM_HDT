@@ -20,15 +20,17 @@
 export const SPEAKER_CHANNELS = {
   call: {
     id: 'call',
-    name: 'Loa gọi đàn (Loa ngoài)',
-    description: 'Kênh dẫn dụ chim yến từ ngoài trời bay về cửa thu chim.',
+    name: 'Loa gọi đàn (Dụ yến ngoài nhà)',
+    description: 'Kênh dẫn dụ chim yến từ ngoài trời bay về cửa thu chim (Audio A).',
+    audioUrl: '/audio/external_attraction.mp3',
     wavUrl: '/audio/call.wav',
     defaultVolume: 75,
   },
   lullaby: {
     id: 'lullaby',
-    name: 'Loa ru trong nhà (Loa trong)',
-    description: 'Kênh âm thanh trong phòng lượn & phòng làm tổ giữ đàn ổn định.',
+    name: 'Loa ru trong nhà (Dụ yến trong nhà)',
+    description: 'Kênh âm thanh trong phòng lượn & phòng làm tổ giữ đàn ổn định (Audio B).',
+    audioUrl: '/audio/internal_attraction.mp3',
     wavUrl: '/audio/lullaby.wav',
     defaultVolume: 60,
   },
@@ -216,23 +218,46 @@ export class LocalSpeakerController {
     }
     this._cleanupChannelResources(channelId)
 
-    // Probe if a static WAV file actually exists before creating HTMLAudioElement,
-    // or fallback cleanly to Web Audio API synthesized demo loop
+    // Try local-mounted MP3 asset first, then WAV fallback, then Web Audio API synth fallback
     if (typeof Audio !== 'undefined') {
-      try {
-        const audio = new Audio(meta.wavUrl)
-        audio.loop = true
-        audio.volume = ch.volume / 100
-        ch.audioEl = audio
-        await audio.play()
-        // Verify it is actually a playable audio track (not an HTML 404 fallback)
-        ch.status = 'PLAYING'
-        ch.sourceType = 'WAV_FILE'
-        ch.error = null
-        this._emit()
-        return
-      } catch {
-        this._cleanupChannelResources(channelId)
+      const candidates = [
+        { url: meta.audioUrl, sourceType: 'MP3_FILE' },
+        { url: meta.wavUrl, sourceType: 'WAV_FILE' },
+      ].filter((c) => Boolean(c.url))
+
+      for (const candidate of candidates) {
+        try {
+          // Verify real audio MIME via HEAD when fetch is available so HTML 404 is never treated as audio
+          if (typeof fetch === 'function') {
+            const headRes = await fetch(candidate.url, { method: 'HEAD' })
+            const ct = String(headRes.headers?.get('content-type') || '').toLowerCase()
+            if (!headRes.ok || (!ct.startsWith('audio/') && ct !== 'application/octet-stream')) {
+              continue
+            }
+          }
+          const audio = new Audio(candidate.url)
+          audio.preload = 'auto'
+          audio.loop = true
+          audio.volume = ch.volume / 100
+          audio.onerror = () => {
+            if (ch.audioEl === audio) {
+              this._cleanupChannelResources(channelId)
+              ch.status = 'ERROR'
+              ch.sourceType = null
+              ch.error = `Không thể tải hoặc phát tệp âm thanh (${candidate.url}).`
+              this._emit()
+            }
+          }
+          ch.audioEl = audio
+          await audio.play()
+          ch.status = 'PLAYING'
+          ch.sourceType = candidate.sourceType
+          ch.error = null
+          this._emit()
+          return
+        } catch {
+          this._cleanupChannelResources(channelId)
+        }
       }
     }
 
