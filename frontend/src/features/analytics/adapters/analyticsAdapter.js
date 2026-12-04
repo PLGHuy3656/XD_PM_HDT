@@ -27,15 +27,27 @@ export function normalizeBirdPerformance(raw, isMockMode = false) {
   if (!raw) {
     return isMockMode
       ? birdPerformance
-      : { entries: 0, exits: 0, returnRate: 0, difference: 0, change: 0 }
+      : { entries: 0, exits: 0, returnRate: null, difference: 0, change: null }
   }
   const bp = raw.birdPerformance || raw
+  const rawReturnRate = bp.returnRate ?? bp.return_rate
+  const rawChange = bp.change
   return {
     entries: Number(bp.entries ?? (isMockMode ? 428 : 0)),
     exits: Number(bp.exits ?? (isMockMode ? 391 : 0)),
-    returnRate: Number(bp.returnRate ?? bp.return_rate ?? (isMockMode ? 93.6 : 0)),
+    returnRate:
+      rawReturnRate != null
+        ? Number(rawReturnRate)
+        : isMockMode
+          ? 93.6
+          : null,
     difference: Number(bp.difference ?? (isMockMode ? 37 : 0)),
-    change: Number(bp.change ?? (isMockMode ? 8.4 : 0)),
+    change:
+      rawChange != null
+        ? Number(rawChange)
+        : isMockMode
+          ? 8.4
+          : null,
   }
 }
 

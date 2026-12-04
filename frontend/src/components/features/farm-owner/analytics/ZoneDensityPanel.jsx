@@ -1,47 +1,54 @@
-function ZoneDensityPanel({ zones }) {
+function ZoneDensityPanel({ zones = [] }) {
   return (
     <section className="analytics-card zone-density-card">
       <header className="analytics-card-heading compact">
         <div>
           <span className="analytics-card-eyebrow">
-            AI ACTIVITY
+            AI PASSAGE SHARE BY ZONE
           </span>
 
-          <h2>Mật độ hoạt động theo khu vực</h2>
+          <h2>Tỷ trọng hoạt động theo khu vực</h2>
 
           <p>
-            Mức độ hoạt động tương đối từ dữ liệu camera AI.
+            Phân bổ tỷ lệ lượt chim vào/ra qua vạch (Line-crossing) giữa các khu vực.
           </p>
         </div>
       </header>
 
-      <div className="zone-density-list">
-        {zones.map((zone) => (
-          <article key={zone.id}>
-            <div className="zone-density-heading">
-              <div>
-                <strong>{zone.name}</strong>
-                <span>{zone.description}</span>
-              </div>
+      {zones.length === 0 ? (
+        <p className="analytics-data-note">
+          Chưa ghi nhận lượt chim vào/ra qua vạch (Line-crossing) tại các khu vực trong kỳ đã chọn.
+        </p>
+      ) : (
+        <>
+          <div className="zone-density-list">
+            {zones.map((zone) => (
+              <article key={zone.id}>
+                <div className="zone-density-heading">
+                  <div>
+                    <strong>{zone.name}</strong>
+                    <span>{zone.description}</span>
+                  </div>
 
-              <strong>{zone.value}%</strong>
-            </div>
+                  <strong>{zone.value}%</strong>
+                </div>
 
-            <div className="zone-density-track">
-              <span
-                style={{
-                  width: `${zone.value}%`,
-                }}
-              />
-            </div>
-          </article>
-        ))}
-      </div>
+                <div className="zone-density-track">
+                  <span
+                    style={{
+                      width: `${Math.min(100, Math.max(0, zone.value || 0))}%`,
+                    }}
+                  />
+                </div>
+              </article>
+            ))}
+          </div>
 
-      <p className="analytics-data-note">
-        Dữ liệu minh họa từ AI Vision trong frontend
-        prototype.
-      </p>
+          <p className="analytics-data-note">
+            Tính từ tổng lượt chim qua vạch (Entry + Exit) của camera AI gắn tại từng khu vực.
+          </p>
+        </>
+      )}
     </section>
   )
 }

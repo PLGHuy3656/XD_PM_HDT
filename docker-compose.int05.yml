@@ -167,6 +167,9 @@ services:
       # Demo sessions still do not publish external alerts (ai_demo_publish_external_alerts=False).
       RABBITMQ_ENABLED: "true"
       EVENTS_ENABLED: "true"
+      # Owner INT05 acceptance directive: export demo video (SAMPLE_15S/DEMO_VIDEO) line-crossing counts
+      # to NiFi Flow 4 -> analytics_db so Analytics charts populate during local demo sessions.
+      AI_ANALYTICS_INCLUDE_DEMO_COUNTS: ${AI_ANALYTICS_INCLUDE_DEMO_COUNTS:-true}
     depends_on:
       postgres: {condition: service_healthy}
       management-service: {condition: service_healthy}

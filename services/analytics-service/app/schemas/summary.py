@@ -29,8 +29,7 @@ class BirdPerformanceResponse(BaseModel):
 
 class MicroClimateScoreItem(BaseModel):
     """
-    Zone microclimate score item.
-    [PROPOSED - UI Contract]
+    Zone microclimate score item with period average telemetry readings.
     """
     id: str = Field(..., description="Zone identifier")
     name: str = Field(..., description="Zone human-readable name")
@@ -39,6 +38,15 @@ class MicroClimateScoreItem(BaseModel):
         description="Score between 0-100. Serializes to null if sensor data is unavailable",
     )
     status: str = Field(..., description="Status label: 'optimal', 'warning', 'critical', or 'unknown'")
+    avgTemperature: Optional[float] = Field(None, description="Period average temperature in °C")
+    avgHumidity: Optional[float] = Field(None, description="Period average relative humidity in %")
+    avgCo2: Optional[float] = Field(None, description="Period average CO2 in ppm")
+    birdEntries: int = Field(0, ge=0, description="Line-crossing bird entries recorded in this zone")
+    birdExits: int = Field(0, ge=0, description="Line-crossing bird exits recorded in this zone")
+    activitySharePct: Optional[float] = Field(
+        None,
+        description="Relative percentage share of farm line-crossing movements in this zone (null if farm total == 0)",
+    )
 
     model_config = ConfigDict(populate_by_name=True)
 

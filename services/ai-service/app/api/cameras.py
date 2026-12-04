@@ -167,7 +167,14 @@ def get_analytics_counts_snapshot(
             continue
 
         is_healthy = True
-        if cam_status is not None and cam_status.status in ("OFFLINE", "ERROR", "DEGRADED"):
+        if cam_status is not None and cam_status.status in ("ERROR", "DEGRADED"):
+            is_healthy = False
+        elif (
+            cam_status is not None
+            and cam_status.status == "OFFLINE"
+            and not is_demo_source_mode(source_mode)
+            and source_mode != "UPLOADED_VIDEO"
+        ):
             is_healthy = False
 
         fallback_farm = cam_status.farmId if cam_status else None
