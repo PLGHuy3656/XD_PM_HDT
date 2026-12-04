@@ -22,7 +22,7 @@
 // CỜ CHUYỂN ĐỔI CHẾ ĐỘ MOCK SENSOR:
 // 1 = Sử dụng Mock Sensor Layer (Chạy mô phỏng theo yêu cầu của Leader)
 // 0 = Sử dụng Cảm biến phần cứng vật lý thật
-#define USE_MOCK_SENSORS    1
+#define USE_MOCK_SENSORS    0
 
 // --- 1. PHẦN CỨNG & CHÂN ĐIỀU KHIỂN ---
 #define DHTPIN              15
@@ -133,7 +133,7 @@ public:
   MockSensorModule() : currentTemp(29.0), currentHum(78.5), currentCO2(520.0), currentLux(0.12), stepCounter(0) {}
 
   bool init() override {
-    randomSeed(analogRead(0));
+    randomSeed(esp_random()); // Dùng hardware RNG của ESP32, tránh đụng chân GPIO 0 (ADC2 / nút BOOT)
     return true;
   }
 
