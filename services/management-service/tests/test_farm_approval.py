@@ -32,6 +32,7 @@ def test_create_farm_approval_status_by_role(monkeypatch):
         }
 
     monkeypatch.setattr(farm_routes.farm_controller, "create_farm", fake_create_farm)
+    monkeypatch.setattr(farm_routes.business_events, "farm_approval_requested", lambda *args: None)
 
     owner_user = {"id": "owner-1", "roles": ["FARM_OWNER"]}
     res_owner = farm_routes.create_farm(FarmCreateRequest(farm_name="Owner Farm"), current_user=owner_user)
@@ -77,6 +78,7 @@ def test_approve_and_reject_farm_routes(monkeypatch):
 
     monkeypatch.setattr(farm_routes.farm_controller, "approve_farm", fake_approve)
     monkeypatch.setattr(farm_routes.farm_controller, "reject_farm", fake_reject)
+    monkeypatch.setattr(farm_routes.business_events, "farm_decision", lambda *args: None)
 
     admin = {"id": "admin-99", "roles": ["ADMIN"]}
     approved = farm_routes.approve_farm("farm-1", current_user=admin)

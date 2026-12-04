@@ -3,6 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app import business_events
+from app.database import atomic_operation
 from app.controllers.technician_controller import technician_controller
 from app.core.dependencies import get_current_user, require_admin, require_roles
 from app.repositories.farm_repository import farm_repository
@@ -161,6 +162,7 @@ def get_assigned_farm_device_detail(
     "/{technician_id}/farms/{farm_id}/assign",
     summary="Assign a farm to a technician (Admin only)",
 )
+@atomic_operation
 def assign_technician(
     technician_id: UUID,
     farm_id: UUID,
@@ -176,7 +178,7 @@ def assign_technician(
             detail="Farm must be approved by Admin before assigning technicians",
         )
     technician, farm_id_str = str(technician_id), str(farm_id)
-    was_active = user_repository.is_farm_assigned_to_technician(technician, farm_id_str)
+    was_active = user_repository.is_farm_assigned_to_technician(technician, farm_id_str, lock_farm=True)
     result = technician_controller.assign_technician(technician, farm_id_str, is_primary)
     if not was_active:
         business_events.technician_assignment(farm_id_str, technician, True, str(current_user["id"]))
@@ -187,6 +189,7 @@ def assign_technician(
     "/{technician_id}/farms/{farm_id}/assign",
     summary="Unassign a farm from a technician (Admin only)",
 )
+@atomic_operation
 def unassign_technician(
     technician_id: UUID,
     farm_id: UUID,

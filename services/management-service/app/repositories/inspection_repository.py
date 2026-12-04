@@ -11,7 +11,7 @@ from __future__ import annotations
 import secrets
 import uuid
 
-from app.database import get_connection
+from app.database import get_connection, in_atomic_operation, operation_connection
 
 _SELECT = """
     SELECT ir.id, ir.request_code, ir.farm_id, f.name, ir.zone_id, z.name, ir.device_id,
@@ -58,7 +58,7 @@ class InspectionRepository:
     def get(self, request_id: str, with_history: bool = False) -> dict | None:
         if not is_uuid(request_id):
             return None
-        with get_connection() as conn:
+        with operation_connection(get_connection) as conn:
             with conn.cursor() as cur:
                 cur.execute(_SELECT + " WHERE ir.id = %s", (request_id,))
                 row = cur.fetchone()
@@ -133,7 +133,7 @@ class InspectionRepository:
                zone_id: str | None, device_id: str | None, requested_by: str,
                assigned_technician_id: str | None) -> dict:
         new_id = str(uuid.uuid4())
-        with get_connection() as conn:
+        with operation_connection(get_connection) as conn:
             with conn.cursor() as cur:
                 code = f"IR-{secrets.token_hex(4).upper()}"
                 cur.execute(
@@ -151,7 +151,6 @@ class InspectionRepository:
                     (new_id, requested_by,
                      "Tự động liên kết kỹ thuật viên phụ trách" if assigned_technician_id else "Chờ Admin phân công"),
                 )
-            conn.commit()
         return self.get(new_id, with_history=True)
 
     def _transition(self, request_id: str, *, expected: tuple[str, ...], to_status: str, action: str,
@@ -163,7 +162,7 @@ class InspectionRepository:
         if assignee is not None:
             cond += " AND assigned_technician_id = %s"
             params.append(assignee)
-        with get_connection() as conn:
+        with operation_connection(get_connection) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     f"""
@@ -177,14 +176,12 @@ class InspectionRepository:
                 )
                 row = cur.fetchone()
                 if not row:
-                    conn.rollback()
                     return None
                 cur.execute(
                     "INSERT INTO inspection_request_history (request_id, from_status, to_status, action, actor_id, note) "
                     "VALUES (%s, %s, %s, %s, %s, %s)",
                     (request_id, row[0], to_status, action, actor_id, note),
                 )
-            conn.commit()
         return self.get(request_id, with_history=True)
 
     def accept(self, request_id: str, technician_id: str):
@@ -209,7 +206,7 @@ class InspectionRepository:
 
     def assign(self, request_id: str, technician_id: str, admin_id: str):
         """Admin assigns/reassigns while the request is still NEW (status unchanged)."""
-        with get_connection() as conn:
+        with operation_connection(get_connection) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -221,20 +218,18 @@ class InspectionRepository:
                     (technician_id, admin_id, request_id, technician_id),
                 )
                 if not cur.fetchone():
-                    conn.rollback()
                     return None
                 cur.execute(
                     "INSERT INTO inspection_request_history (request_id, from_status, to_status, action, actor_id, note) "
                     "VALUES (%s, 'NEW', 'NEW', 'ASSIGN', %s, %s)",
                     (request_id, admin_id, f"Phân công kỹ thuật viên {technician_id}"),
                 )
-            conn.commit()
         return self.get(request_id, with_history=True)
 
     def requeue_for_unassigned_technician(self, farm_id: str, technician_id: str, actor_id: str) -> list[str]:
         """Assignment revoked: that technician's open requests on the farm return to NEW/unassigned."""
         try:
-            with get_connection() as conn:
+            with operation_connection(get_connection) as conn:
                 with conn.cursor() as cur:
                     cur.execute(
                         """
@@ -259,8 +254,9 @@ class InspectionRepository:
                             "VALUES (%s, %s, 'NEW', 'REQUEUE', %s, %s)",
                             (rid, prev, actor_id, "Kỹ thuật viên bị thu hồi phân công; chờ Admin phân công lại"),
                         )
-                conn.commit()
         except Exception:
+            if in_atomic_operation():
+                raise
             # inspection tables may be absent if the additive migration failed; never block unassign
             import logging
             logging.getLogger(__name__).exception("Requeue of inspection requests failed")

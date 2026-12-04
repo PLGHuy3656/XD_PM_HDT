@@ -1,14 +1,11 @@
-"""INT03-R1: emit Management business events after successful commits.
-
-Every helper is best-effort: it never raises into the request (the business change is already
-committed) and never claims a notification was delivered. See app/events.py for delivery limits.
-"""
+"""Build Management events and enqueue them in the calling operation."""
 from __future__ import annotations
 
 import logging
 from typing import Any
 
 from app import events
+from app.database import in_atomic_operation
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +15,8 @@ def _safe(fn):
         try:
             return fn(*args, **kwargs)
         except Exception:
+            if in_atomic_operation():
+                raise
             logger.exception("Emitting business event via %s failed", fn.__name__)
             return None
 

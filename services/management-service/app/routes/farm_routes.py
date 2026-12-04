@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app import business_events
+from app.database import atomic_operation
 from app.controllers.farm_controller import farm_controller
 from app.core.dependencies import (
     get_current_user,
@@ -47,6 +48,7 @@ def get_farm(farm_id: str, current_user: dict = Depends(get_current_user)):
     status_code=status.HTTP_201_CREATED,
     summary="Create a new farm (Admin or Farm Owner)",
 )
+@atomic_operation
 def create_farm(
     payload: FarmCreateRequest,
     current_user: dict = Depends(require_roles("ADMIN", "FARM_OWNER")),
@@ -127,6 +129,7 @@ def approve_farm(
     response_model=FarmDetailResponse,
     summary="Reject a pending farm with a reason (Admin only)",
 )
+@atomic_operation
 def reject_farm(
     farm_id: str,
     payload: FarmRejectRequest,

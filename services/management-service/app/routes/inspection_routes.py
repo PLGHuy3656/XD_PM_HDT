@@ -11,6 +11,7 @@ for technician actions (the caller's own id is used).
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app import inspection_events
+from app.database import atomic_operation
 from app.core.dependencies import get_current_user, require_admin, require_roles
 from app.repositories.inspection_repository import inspection_repository, is_uuid
 from app.repositories.user_repository import user_repository
@@ -73,6 +74,7 @@ def get_inspection_request(request_id: str, current_user: dict = Depends(get_cur
 
 
 @router.post("", response_model=InspectionRequestResponse, status_code=status.HTTP_201_CREATED)
+@atomic_operation
 def create_inspection_request(
     payload: InspectionRequestCreate,
     current_user: dict = Depends(require_roles("FARM_OWNER")),
@@ -107,6 +109,7 @@ def create_inspection_request(
 
 
 @router.post("/{request_id}/assign", response_model=InspectionRequestResponse)
+@atomic_operation
 def assign_inspection_request(
     request_id: str,
     payload: InspectionAssignRequest,
@@ -124,6 +127,7 @@ def assign_inspection_request(
     return updated
 
 
+@atomic_operation
 def _technician_action(request_id: str, user: dict, action: str, result_note: str | None = None):
     uid = str(user["id"])
     req = _load_visible(request_id, user, with_history=False)  # 404 when farm not assigned to caller
@@ -162,6 +166,7 @@ def complete_inspection_request(
 
 
 @router.post("/{request_id}/cancel", response_model=InspectionRequestResponse)
+@atomic_operation
 def cancel_inspection_request(
     request_id: str,
     payload: InspectionNoteRequest | None = None,

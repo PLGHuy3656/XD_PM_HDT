@@ -112,7 +112,7 @@ def test_reassign_same_technician_does_not_renotify(monkeypatch):
     monkeypatch.setattr(technician_routes.farm_repository, "get_farm_by_id", lambda fid: _farm("APPROVED"))
     monkeypatch.setattr(technician_routes.technician_controller, "assign_technician", lambda *a: {"status": "ASSIGNED"})
     state = {"active": False}
-    monkeypatch.setattr(technician_routes.user_repository, "is_farm_assigned_to_technician", lambda t, f: state["active"])
+    monkeypatch.setattr(technician_routes.user_repository, "is_farm_assigned_to_technician", lambda t, f, *, lock_farm: state["active"] and lock_farm)
     admin = {"id": ADMIN, "roles": ["ADMIN"]}
     technician_routes.assign_technician(uuid.UUID(TECH_1), uuid.UUID(FARM_A), True, current_user=admin)
     state["active"] = True

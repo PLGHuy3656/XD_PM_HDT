@@ -1,5 +1,5 @@
 from app.adapters.iot_service_adapter import IoTServiceAdapter, iot_service_adapter
-from app.database import get_connection
+from app.database import get_connection, operation_connection
 
 
 class TechnicianRepository:
@@ -369,7 +369,7 @@ class TechnicianRepository:
         }
 
     def assign_technician(self, technician_id: str, farm_id: str, is_primary: bool = True):
-        with get_connection() as conn:
+        with operation_connection(get_connection) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -387,13 +387,14 @@ class TechnicianRepository:
                     (technician_id, farm_id, is_primary),
                 )
                 assigned_id = cur.fetchone()[0]
-                conn.commit()
 
         return str(assigned_id)
 
     def unassign_technician(self, technician_id: str, farm_id: str) -> bool:
-        with get_connection() as conn:
+        with operation_connection(get_connection) as conn:
             with conn.cursor() as cur:
+                # Serialize with the assignment route before it reads the active state.
+                cur.execute("SELECT id FROM farms WHERE id = %s FOR UPDATE", (farm_id,))
                 cur.execute(
                     """
                     UPDATE technician_assignments
@@ -403,7 +404,6 @@ class TechnicianRepository:
                     (technician_id, farm_id),
                 )
                 updated = cur.rowcount > 0
-                conn.commit()
         return updated
 
 

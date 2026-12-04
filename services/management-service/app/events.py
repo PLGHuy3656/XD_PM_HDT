@@ -1,9 +1,7 @@
 """INT03-R1: Management business domain events.
 
-Delivery model (honest limits):
-- Business data is committed first by the repository. Only then is the event recorded in
-  ``management_event_outbox`` (separate short transaction). A crash between those two commits can
-  lose the event; the business change itself is never rolled back or faked.
+Delivery model:
+- Event-producing business operations and their outbox rows commit in one transaction.
 - A background dispatcher publishes PENDING rows to RabbitMQ (topic exchange
   ``swiftlet.domain.events``, routing key = eventType, persistent messages, publisher confirms) and
   retries with backoff. If RabbitMQ is down the row stays PENDING; nothing claims it was delivered.
@@ -24,7 +22,7 @@ from typing import Any, Iterable
 from psycopg.types.json import Jsonb
 
 from app.config import settings
-from app.database import get_connection
+from app.database import after_commit, get_connection, in_atomic_operation, operation_connection
 
 logger = logging.getLogger(__name__)
 
@@ -70,17 +68,13 @@ def build_envelope(event_type: str, payload: dict[str, Any], recipients: Iterabl
 
 
 def record_event(event_type: str, payload: dict[str, Any], recipients: Iterable[str], correlation_id: str | None = None) -> str | None:
-    """Record an event in the outbox AFTER the business commit. Returns eventId or None.
-
-    Never raises: a failure to record is logged (the business operation already succeeded and is
-    not reported as having sent a notification).
-    """
+    """Enqueue in the business transaction when one is active."""
     recipient_list = [str(r) for r in recipients if r]
     if not settings.events_enabled or not recipient_list:
         return None
     try:
         envelope = build_envelope(event_type, payload, recipient_list, correlation_id)
-        with get_connection() as conn:
+        with operation_connection(get_connection) as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
@@ -89,10 +83,11 @@ def record_event(event_type: str, payload: dict[str, Any], recipients: Iterable[
                     """,
                     (envelope["eventId"], event_type, Jsonb(envelope)),
                 )
-            conn.commit()
-        _wake_dispatcher()
+        after_commit(_wake_dispatcher)
         return envelope["eventId"]
     except Exception:
+        if in_atomic_operation():
+            raise
         logger.exception("Failed to record management event %s in outbox", event_type)
         return None
 
@@ -100,7 +95,7 @@ def record_event(event_type: str, payload: dict[str, Any], recipients: Iterable[
 # ---------------------------------------------------------------- recipients (authoritative)
 
 def admin_user_ids(exclude: str | None = None) -> list[str]:
-    with get_connection() as conn:
+    with operation_connection(get_connection) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -116,7 +111,7 @@ def admin_user_ids(exclude: str | None = None) -> list[str]:
 
 def farm_context(farm_id: str) -> dict | None:
     """Owner + active technicians + display names for a farm (canonical UUID)."""
-    with get_connection() as conn:
+    with operation_connection(get_connection) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT f.id, f.farm_code, f.name, f.owner_id, u.full_name FROM farms f "
@@ -144,7 +139,7 @@ def farm_context(farm_id: str) -> dict | None:
 def user_display_name(user_id: str | None) -> str | None:
     if not user_id:
         return None
-    with get_connection() as conn:
+    with operation_connection(get_connection) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT full_name FROM users WHERE id = %s", (user_id,))
             row = cur.fetchone()
@@ -244,7 +239,7 @@ class _Publisher:
                 message_id=envelope["eventId"],
                 type=envelope["eventType"],
             ),
-            mandatory=False,
+            mandatory=True,
         )
 
     def close(self) -> None:

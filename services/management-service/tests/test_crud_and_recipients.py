@@ -163,6 +163,9 @@ def test_technician_unassign_and_internal_recipients(monkeypatch):
     from app.routes import technician_routes as tr_mod
     from app.routes import internal_routes as ir_mod
 
+    monkeypatch.setattr(tr_mod.business_events, "technician_assignment", lambda *args: None)
+    monkeypatch.setattr(tr_mod.inspection_repository, "requeue_for_unassigned_technician", lambda *args: [])
+
     monkeypatch.setattr(
         tr_mod.technician_controller,
         "unassign_technician",
