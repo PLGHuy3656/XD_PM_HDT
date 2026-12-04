@@ -9,7 +9,7 @@ from aio_pika.abc import AbstractIncomingMessage
 import httpx
 from pydantic import ValidationError
 
-from app import repositories
+from app import alerts, repositories
 from app.config import settings
 from app.delivery import send_email, send_fcm, send_web_push
 from app.realtime import notification_connections
@@ -267,6 +267,12 @@ async def process_event(event: dict) -> None:
     validated_event = NotificationEvent.model_validate(adapted)
     normalized = validated_event.model_dump(mode="json")
     recipients = normalized["recipient_user_ids"]
+
+    # INT05-R3 (BR-10): farm-level alert lifecycle record, idempotent on the source event id
+    title, message, _ = repositories.notification_content(normalized.get("event_type", ""), normalized.get("data") or {}, "")
+    alert = await asyncio.to_thread(alerts.upsert_alert_from_event, normalized, title, message)
+    if alert is not None:
+        normalized["data"] = {**(normalized.get("data") or {}), "alertId": alert["id"]}
 
     for user_id in dict.fromkeys(recipients):
         notification = await asyncio.to_thread(
