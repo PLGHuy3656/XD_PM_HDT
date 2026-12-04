@@ -1,4 +1,5 @@
-from datetime import timezone
+from collections import deque
+from datetime import datetime, timedelta, timezone
 import json
 from typing import Any, Protocol
 
@@ -10,6 +11,12 @@ from app.schemas.telemetry import (
     TelemetryMetrics,
     TelemetryProvenance,
 )
+
+
+def _as_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 class TelemetryRepository(Protocol):
@@ -41,11 +48,32 @@ class TelemetryRepository(Protocol):
 
 
 class InMemoryTelemetryRepository:
-    """In-memory implementation of TelemetryRepository for CP4 prototyping and tests."""
+    """Bounded in-memory TelemetryRepository (Ring Buffer maxlen + TTL) for fallback and tests.
 
-    def __init__(self):
-        self._records: dict[str, list[AcceptedTelemetry]] = {}
+    NOTE: Does NOT replace PostgreSQLTelemetryRepository when `iot_database_url` is configured.
+    """
+
+    def __init__(
+        self,
+        max_records_per_device: int = 2000,
+        retention_seconds: int = 86400,
+    ):
+        self._max_records_per_device = max(1, int(max_records_per_device))
+        self._retention_seconds = max(0, int(retention_seconds))
+        self._records: dict[str, deque[AcceptedTelemetry]] = {}
         self._device_farms: dict[str, str] = {}
+
+    def _evict_expired(
+        self,
+        records: deque[AcceptedTelemetry],
+        now: datetime | None = None,
+    ) -> None:
+        if self._retention_seconds <= 0 or not records:
+            return
+        ref_now = _as_utc(now or datetime.now(timezone.utc))
+        cutoff = ref_now - timedelta(seconds=self._retention_seconds)
+        while records and _as_utc(records[0].received_at) < cutoff:
+            records.popleft()
 
     def register_device_farm(self, device_id: str, farm_id: str) -> None:
         """Associates a device with a farm for farm-level telemetry queries."""
@@ -59,11 +87,16 @@ class InMemoryTelemetryRepository:
             if mapped_farm is not None:
                 object.__setattr__(telemetry, "farm_id", mapped_farm)
         if device_id not in self._records:
-            self._records[device_id] = []
-        self._records[device_id].append(telemetry)
+            self._records[device_id] = deque(maxlen=self._max_records_per_device)
+        records = self._records[device_id]
+        records.append(telemetry)
+        self._evict_expired(records, now=telemetry.received_at)
 
     def get_latest(self, device_id: str) -> AcceptedTelemetry | None:
         records = self._records.get(device_id)
+        if not records:
+            return None
+        self._evict_expired(records)
         if not records:
             return None
         return records[-1]
@@ -71,7 +104,10 @@ class InMemoryTelemetryRepository:
     def list_by_device(
         self, device_id: str, limit: int = 100
     ) -> list[AcceptedTelemetry]:
-        records = self._records.get(device_id, [])
+        records = self._records.get(device_id)
+        if not records:
+            return []
+        self._evict_expired(records)
         return list(reversed(records))[:limit]
 
     def get_latest_by_farm(self, farm_id: str) -> AcceptedTelemetry | None:
@@ -82,7 +118,9 @@ class InMemoryTelemetryRepository:
         self, farm_id: str, limit: int = 100
     ) -> list[AcceptedTelemetry]:
         matching: list[AcceptedTelemetry] = []
+        now = datetime.now(timezone.utc)
         for recs in self._records.values():
+            self._evict_expired(recs, now=now)
             for rec in recs:
                 effective_farm = rec.farm_id or self._device_farms.get(rec.device_id)
                 if effective_farm == farm_id:
@@ -273,8 +311,17 @@ class PostgreSQLTelemetryRepository:
         self._device_farms.clear()
 
 
-default_telemetry_repository: TelemetryRepository = (
-    PostgreSQLTelemetryRepository()
-    if settings.iot_database_url
-    else InMemoryTelemetryRepository()
-)
+def create_telemetry_repository(
+    database_url: str | None = None,
+) -> TelemetryRepository:
+    """Select PostgreSQLTelemetryRepository whenever iot_database_url is configured."""
+    effective_url = settings.iot_database_url if database_url is None else database_url
+    if effective_url:
+        return PostgreSQLTelemetryRepository(database_url=effective_url)
+    return InMemoryTelemetryRepository(
+        max_records_per_device=settings.telemetry_max_records_per_device,
+        retention_seconds=settings.telemetry_retention_seconds,
+    )
+
+
+default_telemetry_repository: TelemetryRepository = create_telemetry_repository()
