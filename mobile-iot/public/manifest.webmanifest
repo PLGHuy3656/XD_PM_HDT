@@ -1,0 +1,18 @@
+{
+  "name": "NestMate — SwiftletCare IoT Mobile",
+  "short_name": "NestMate IoT",
+  "description": "Ứng dụng di động giám sát vi khí hậu và điều khiển thiết bị IoT nhà yến SwiftletCare",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f8f4eb",
+  "theme_color": "#102e4a",
+  "icons": [
+    {
+      "src": "/Logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
