@@ -148,6 +148,8 @@ class NotificationDeliveryTests(unittest.TestCase):
                 "app.delivery.settings.firebase_service_account_path",
                 "service-account.json",
             ),
+            # INT03-R2 sender fails fast unless the credential file exists
+            patch("app.delivery.os.path.isfile", return_value=True),
             patch(
                 "app.delivery.repositories.get_fcm_tokens",
                 return_value=["registered-token"],
@@ -174,7 +176,9 @@ class NotificationDeliveryTests(unittest.TestCase):
         self.assertTrue(delivered)
         message = send.call_args.args[0]
         self.assertEqual(message.token, "registered-token")
-        self.assertEqual(message.notification.title, "Threat detected")
+        # INT03-R2 (1973ef7): data-only FCM message; title travels in data, no OS notification block
+        self.assertIsNone(message.notification)
+        self.assertEqual(message.data["title"], "Threat detected")
 
 
 class NotificationConsumerTests(unittest.IsolatedAsyncioTestCase):
