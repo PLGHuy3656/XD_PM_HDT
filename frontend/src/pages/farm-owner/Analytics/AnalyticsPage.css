@@ -52,8 +52,15 @@
   line-height: 1.5;
 }
 
+.analytics-controls-group {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 .analytics-farm-selector {
-  min-width: 230px;
+  min-width: 210px;
 }
 
 .analytics-farm-selector > span {
@@ -64,6 +71,23 @@
   color: var(--color-text-muted);
   font-size: 12px;
   font-weight: 700;
+}
+
+.analytics-provenance-banner {
+  margin-bottom: 16px;
+  padding: 10px 14px;
+
+  border: 1px solid var(--border-warm);
+  border-radius: var(--radius-sm);
+
+  background: #fdf9f0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.analytics-provenance-banner strong {
+  color: var(--color-navy-900);
 }
 
 /* ========================================

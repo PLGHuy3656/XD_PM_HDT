@@ -91,9 +91,13 @@ class AnalyticsService:
             previous_entries=prev_entries,
         )
 
-        # 4b. Zone Microclimate Scores [PROPOSED]
+        # 4b. Zone Microclimate Scores & Per-Zone Bird Passage Share
         microclimate_items = []
         has_sensor_gaps = False
+        total_zone_movements = sum(
+            int(z.get("bird_entries", 0) or 0) + int(z.get("bird_exits", 0) or 0)
+            for z in zone_climate_list
+        )
 
         for z in zone_climate_list:
             zone_id = z["zone_id"]
@@ -108,12 +112,27 @@ class AnalyticsService:
             if score_obj.score is None:
                 has_sensor_gaps = True
 
+            z_entries = int(z.get("bird_entries", 0) or 0)
+            z_exits = int(z.get("bird_exits", 0) or 0)
+            z_moves = z_entries + z_exits
+            share_pct = (
+                round((z_moves / total_zone_movements) * 100.0, 1)
+                if total_zone_movements > 0
+                else None
+            )
+
             microclimate_items.append(
                 MicroClimateScoreItem(
                     id=zone_id,
                     name=zone_name,
                     score=score_obj.score,
                     status=score_obj.status.value,
+                    avgTemperature=z.get("avg_temperature"),
+                    avgHumidity=z.get("avg_humidity"),
+                    avgCo2=z.get("avg_co2"),
+                    birdEntries=z_entries,
+                    birdExits=z_exits,
+                    activitySharePct=share_pct,
                 )
             )
 
