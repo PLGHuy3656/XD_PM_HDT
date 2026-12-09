@@ -29,5 +29,25 @@ class LegacyIoTAdapter:
     ) -> tuple[int, int]:
         return self._adapter.get_devices_presence_counts(device_ids)
 
+    def dispatch_provision_command(
+        self,
+        device_id: str,
+        *,
+        farm_id: str,
+        zone_id: str,
+        serial_number: str,
+    ) -> tuple[bool, dict[str, Any] | None, str | None]:
+        return self._adapter.dispatch_provision_command(
+            device_id,
+            farm_id=farm_id,
+            zone_id=zone_id,
+            serial_number=serial_number,
+        )
+
+    def get_command_status(
+        self, command_id: str
+    ) -> tuple[bool, dict[str, Any] | None, str | None]:
+        return self._adapter.get_command_status(command_id)
+
 
 legacy_iot_adapter = LegacyIoTAdapter()

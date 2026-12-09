@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "database" / "migrations"
 ADDITIVE_MIGRATIONS = (
     "003_add_farm_approval.sql",
+    "004_technician_installations.sql",
     "005_add_event_outbox_and_inspection_requests.sql",
 )
 _ADVISORY_LOCK_KEY = 0x5C4E_0005
