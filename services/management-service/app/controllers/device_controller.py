@@ -1,5 +1,5 @@
 from fastapi import HTTPException, status
-from app.services.device_service import DeviceService, device_service
+from app.services.device_service import DeviceService, NodeIdAllocationError, device_service
 
 
 class DeviceController:
@@ -32,11 +32,11 @@ class DeviceController:
 
     def create_device(
         self,
-        node_id: str,
+        node_id: str | None,
         farm_uuid: str,
         zone_id: str | None = None,
         name: str | None = None,
-        device_type: str = "CONTROLLER",
+        device_type: str = "ENVIRONMENT_MONITOR",
         firmware_version: str | None = None,
         ip_address: str | None = None,
     ):
@@ -50,6 +50,11 @@ class DeviceController:
                 firmware_version=firmware_version,
                 ip_address=ip_address,
             )
+        except NodeIdAllocationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=str(exc),
+            ) from exc
         except ValueError as exc:
             code = status.HTTP_409_CONFLICT if "already exists" in str(exc) else status.HTTP_400_BAD_REQUEST
             raise HTTPException(status_code=code, detail=str(exc)) from exc

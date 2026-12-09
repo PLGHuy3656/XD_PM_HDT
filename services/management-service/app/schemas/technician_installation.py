@@ -1,7 +1,7 @@
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 TechnicianInstallationStatus = Literal[
@@ -16,13 +16,20 @@ TechnicianInstallationStatus = Literal[
 class TechnicianInstallationCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    node_id: str = Field(min_length=1, max_length=100)
+    existing_device_id: UUID | None = None
+    node_id: str | None = Field(default=None, min_length=1, max_length=100)
     farm_id: UUID
     zone_id: UUID | None = None
     name: str | None = Field(default=None, max_length=255)
     device_type: str = Field(default="ENVIRONMENT_MONITOR", max_length=100)
     firmware_version: str | None = Field(default=None, max_length=50)
     ip_address: str | None = Field(default=None, max_length=50)
+
+    @model_validator(mode="after")
+    def _validate_target_mode(self) -> "TechnicianInstallationCreateRequest":
+        if self.existing_device_id is None and not (self.node_id or "").strip():
+            raise ValueError("Either existing_device_id or node_id must be provided")
+        return self
 
 
 class TechnicianInstallationConfigurationRequest(BaseModel):
@@ -60,6 +67,7 @@ class TechnicianInstallationValidationChecks(BaseModel):
     farm_zone_linked: bool
     configuration_present: bool
     connectivity: bool
+    provision_ack: bool = False
 
 
 class TechnicianInstallationValidationResponse(BaseModel):

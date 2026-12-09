@@ -20,11 +20,11 @@ class DeviceRegistryResponse(BaseModel):
 
 
 class DeviceCreateRequest(BaseModel):
-    node_id: str
+    node_id: str | None = None
     farm_id: str
     zone_id: str | None = None
     name: str | None = None
-    device_type: str = "CONTROLLER"
+    device_type: str = "ENVIRONMENT_MONITOR"
     firmware_version: str | None = None
     ip_address: str | None = None
 

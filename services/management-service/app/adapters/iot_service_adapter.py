@@ -24,12 +24,59 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 HttpGetCallable = Callable[[str, float], tuple[int, Any]]
+HttpPostCallable = Callable[[str, dict[str, Any], float], tuple[int, Any]]
 
 
-def _default_http_get(url: str, timeout: float) -> tuple[int, Any]:
+INTERNAL_SERVICE_KEY_HEADER = "X-Internal-Service-Key"
+
+
+def _default_http_post(
+    url: str,
+    payload: dict[str, Any],
+    timeout: float,
+    internal_service_key: str = "",
+) -> tuple[int, Any]:
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    key = (internal_service_key or "").strip()
+    if key:
+        headers[INTERNAL_SERVICE_KEY_HEADER] = key
+    data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url,
-        headers={"Accept": "application/json"},
+        data=data,
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status_code = resp.getcode()
+            raw = resp.read().decode("utf-8")
+            body = json.loads(raw) if raw else None
+            return status_code, body
+    except urllib.error.HTTPError as exc:
+        try:
+            raw = exc.read().decode("utf-8")
+            body = json.loads(raw) if raw else None
+        except Exception:
+            body = None
+        return exc.code, body
+
+
+def _default_http_get(
+    url: str,
+    timeout: float,
+    internal_service_key: str = "",
+) -> tuple[int, Any]:
+    headers = {"Accept": "application/json"}
+    key = (internal_service_key or "").strip()
+    if key:
+        headers[INTERNAL_SERVICE_KEY_HEADER] = key
+    req = urllib.request.Request(
+        url,
+        headers=headers,
         method="GET",
     )
     try:
@@ -50,6 +97,8 @@ class IoTServiceAdapter:
         base_url: str | None = None,
         timeout_seconds: float | None = None,
         http_get: HttpGetCallable | None = None,
+        http_post: HttpPostCallable | None = None,
+        internal_service_key: str | None = None,
     ):
         self._base_url = (base_url or settings.iot_service_base_url).rstrip("/")
         self._timeout = (
@@ -57,7 +106,70 @@ class IoTServiceAdapter:
             if timeout_seconds is not None
             else settings.iot_service_timeout_seconds
         )
-        self._http_get: HttpGetCallable = http_get or _default_http_get
+        self._internal_service_key = (
+            internal_service_key
+            if internal_service_key is not None
+            else settings.internal_service_token
+        ).strip()
+        if http_get is not None:
+            self._http_get: HttpGetCallable = http_get
+        else:
+            self._http_get = lambda url, timeout: _default_http_get(
+                url,
+                timeout,
+                internal_service_key=self._internal_service_key,
+            )
+        if http_post is not None:
+            self._http_post: HttpPostCallable = http_post
+        else:
+            self._http_post = lambda url, body, timeout: _default_http_post(
+                url,
+                body,
+                timeout,
+                internal_service_key=self._internal_service_key,
+            )
+
+    def dispatch_provision_command(
+        self,
+        device_id: str,
+        *,
+        farm_id: str,
+        zone_id: str,
+        serial_number: str,
+    ) -> tuple[bool, dict[str, Any] | None, str | None]:
+        """Dispatch PROVISION_DEVICE command to IoT Service over internal authenticated HTTP."""
+        safe_id = urllib.parse.quote(str(device_id), safe="")
+        url = f"{self._base_url}/api/iot/devices/{safe_id}/commands/provision"
+        body = {
+            "farmId": str(farm_id),
+            "zoneId": str(zone_id),
+            "serialNumber": str(serial_number),
+        }
+        try:
+            code, resp = self._http_post(url, body, self._timeout)
+        except Exception as exc:
+            logger.warning("IoT provision command dispatch failed for '%s': %s", device_id, exc)
+            return False, None, f"IoT Service unreachable: {exc}"
+        if code in (200, 202) and isinstance(resp, dict):
+            return True, resp, None
+        detail = resp.get("detail") if isinstance(resp, dict) else None
+        return False, resp if isinstance(resp, dict) else None, str(detail or f"HTTP {code}")
+
+    def get_command_status(
+        self,
+        command_id: str,
+    ) -> tuple[bool, dict[str, Any] | None, str | None]:
+        """Query IoT Service for the correlated command lifecycle state."""
+        safe_id = urllib.parse.quote(str(command_id), safe="")
+        url = f"{self._base_url}/api/iot/commands/{safe_id}"
+        try:
+            code, resp = self._http_get(url, self._timeout)
+        except Exception as exc:
+            logger.warning("IoT command status lookup failed for '%s': %s", command_id, exc)
+            return False, None, f"IoT Service unreachable: {exc}"
+        if code == 200 and isinstance(resp, dict):
+            return True, resp, None
+        return False, None, f"HTTP {code}"
 
     @staticmethod
     def _parse_iso_datetime(value: str | None) -> datetime | None:
@@ -194,6 +306,12 @@ class IoTServiceAdapter:
             status_code, body = self._http_get(url, self._timeout)
             if status_code == 200 and isinstance(body, dict):
                 return self._normalize_presence_item(body)
+            if status_code != 404:
+                logger.warning(
+                    "IoT Service presence query for '%s' returned HTTP %s",
+                    device_id,
+                    status_code,
+                )
             return None
         except Exception as exc:
             logger.warning(
@@ -218,6 +336,10 @@ class IoTServiceAdapter:
         try:
             status_code, body = self._http_get(url, self._timeout)
             if status_code != 200 or not isinstance(body, list):
+                logger.warning(
+                    "IoT Service presence list returned HTTP %s",
+                    status_code,
+                )
                 return None
             results: dict[str, dict[str, Any]] = {}
             for item in body:
