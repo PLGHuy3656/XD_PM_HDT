@@ -52,11 +52,13 @@ class RabbitMQEventPublisher(DomainEventPublisher):
         self.last_error: Optional[str] = None
 
     async def connect(self) -> None:
-        """Connects to RabbitMQ."""
+        """Connects to RabbitMQ and binds the owning asyncio event loop."""
+        self.bind_loop()
         await self.connection_manager.connect()
 
     async def close(self) -> None:
-        """Closes RabbitMQ connection."""
+        """Drains pending publishes and closes RabbitMQ connection."""
+        await self.drain_pending(timeout=2.0)
         await self.connection_manager.close()
 
     @property

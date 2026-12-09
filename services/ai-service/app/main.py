@@ -119,6 +119,9 @@ def create_app(
             except Exception as exc:
                 logger.warning("AI DB migrations/recovery skipped/failed during startup: %s", exc)
 
+        if hasattr(application.state.domain_event_publisher, "bind_loop"):
+            application.state.domain_event_publisher.bind_loop(loop)
+
         if settings.rabbitmq_enabled and hasattr(application.state.domain_event_publisher, "connect"):
             try:
                 await application.state.domain_event_publisher.connect()
