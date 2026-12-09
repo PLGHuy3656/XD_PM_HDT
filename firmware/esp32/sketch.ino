@@ -1,9 +1,12 @@
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <WiFiManager.h>       // by tzapu  — https://github.com/tzapu/WiFiManager
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <time.h>
 #include "DHT.h"
+#include "emqx_ca.h"
 
 // ============================================================================
 // SWIFTLETCARE - INDUSTRIAL IOT EDGE CONTROLLER SKELETON (ESP32)
@@ -22,7 +25,7 @@
 // CỜ CHUYỂN ĐỔI CHẾ ĐỘ MOCK SENSOR:
 // 1 = Sử dụng Mock Sensor Layer (Chạy mô phỏng theo yêu cầu của Leader)
 // 0 = Sử dụng Cảm biến phần cứng vật lý thật
-#define USE_MOCK_SENSORS    1
+#define USE_MOCK_SENSORS    0
 
 // --- 1. PHẦN CỨNG & CHÂN ĐIỀU KHIỂN ---
 #define DHTPIN              15
@@ -34,29 +37,38 @@
 #define PIN_HEATER          27   // Relay 3: Đèn sưởi / Máy sưởi (Red)
 #define PIN_ALARM           33   // Relay 4: Còi / Đèn chớp báo động (Orange)
 
-// Nút Reset WiFi: giữ GPIO 0 (nút BOOT trên dev-board) > 3 giây khi khởi động
-#define PIN_RESET_BTN       0    // BOOT button = GPIO 0 (active LOW)
-#define RESET_HOLD_MS       3000 // Giữ 3 giây để xóa Wi-Fi & cấu hình cũ
+// Nút mở lại Captive Portal an toàn sau khi boot:
+//   - KHÔNG giữ GPIO 0 lúc cấp nguồn (tránh vào ROM bootloader download mode của ESP32).
+//   - Sau khi thiết bị đã khởi động bình thường: giữ nút BOOT (GPIO 0) > 3 giây để mở lại
+//     WiFiManager Portal (SwiftletCare_Config) với dữ liệu NVS hiện tại được điền sẵn,
+//     KHÔNG xóa cấu hình provisioning trong swc_cfg.
+#define PIN_RESET_BTN       0    // BOOT button = GPIO 0 (active LOW, chỉ dùng ở runtime)
+#define PORTAL_HOLD_MS      3000 // Giữ 3 giây sau khi boot để mở lại WiFiManager Portal an toàn
+#define NTP_SYNC_TIMEOUT_MS 10000 // Tối đa 10 giây đồng bộ NTP cho kiểm tra hạn chứng chỉ TLS
+#define NTP_VALID_EPOCH     1700000000UL // Ngưỡng thời gian hợp lệ (>= 2023-11)
 
 #define RELAY_ACTIVE        HIGH
 #define RELAY_INACTIVE      LOW
 
-// --- 2. GIÁ TRỊ MẶC ĐỊNH (Wokwi / Fallback khi NVS trống) ---
-// WiFiManager sẽ OVERRIDE các giá trị này khi user cấu hình qua Captive Portal.
-// Wokwi Simulator: WiFiManager không hoạt động → vẫn dùng Wokwi-GUEST tự động.
-#define DEFAULT_MQTT_HOST   "broker.emqx.io"
-#define DEFAULT_MQTT_PORT   1883
+// --- 2. GIÁ TRỊ MẶC ĐỊNH (Fallback khi NVS trống — KHÔNG dùng public broker) ---
+// WiFiManager sẽ lưu cấu hình LAN/Authenticated MQTT vào NVS khi provisioning qua Captive Portal.
+#define DEFAULT_MQTT_HOST   ""
+#define DEFAULT_MQTT_PORT   59883
+#define DEFAULT_MQTT_TLS    false
 #define DEFAULT_MQTT_USER   ""
 #define DEFAULT_MQTT_PASS   ""
-#define DEFAULT_DEVICE_ID   "SWC-DEMO-NODE-001"
-#define PORTAL_TIMEOUT_SEC  180   // 3 phút — sau đó restart nếu không có ai cấu hình
+#define DEFAULT_DEVICE_ID   "SWC-HW-NODE-001"
+#define LEGACY_SIM_DEV_ID   "SWC-DEMO-NODE-001"
+#define PORTAL_TIMEOUT_SEC  180   // 3 phút — sau đó chạy OFFLINE LOCAL AUTO nếu không có ai cấu hình
 
 // --- 3. BIẾN RUNTIME (ĐỌC TỪ NVS + WIFIMANAGER) ---
-char wm_mqtt_host[64]  = DEFAULT_MQTT_HOST;
-char wm_mqtt_user[32]  = DEFAULT_MQTT_USER;
-char wm_mqtt_pass[32]  = DEFAULT_MQTT_PASS;
+// Bộ đệm đủ rộng cho FQDN và mật khẩu Cloud MQTT (tránh cắt cụt chuỗi trong NVS)
+char wm_mqtt_host[128] = DEFAULT_MQTT_HOST;
+char wm_mqtt_user[64]  = DEFAULT_MQTT_USER;
+char wm_mqtt_pass[96]  = DEFAULT_MQTT_PASS;
 char wm_device_id[32]  = DEFAULT_DEVICE_ID;
 int  wm_mqtt_port      = DEFAULT_MQTT_PORT;
+bool wm_mqtt_tls       = DEFAULT_MQTT_TLS;
 
 // Alias tiện dụng (các hàm phía dưới dùng con trỏ này)
 const char* MQTT_BROKER   = wm_mqtt_host;
@@ -133,7 +145,7 @@ public:
   MockSensorModule() : currentTemp(29.0), currentHum(78.5), currentCO2(520.0), currentLux(0.12), stepCounter(0) {}
 
   bool init() override {
-    randomSeed(analogRead(0));
+    randomSeed(esp_random()); // Dùng hardware RNG của ESP32, tránh đụng chân GPIO 0 (ADC2 / nút BOOT)
     return true;
   }
 
@@ -173,8 +185,11 @@ public:
 
 // --- 7. TOÀN CỤC: THAM SỐ ĐIỀU KHIỂN & HÀNG ĐỢI FREERTOS ---
 Preferences prefs;
-WiFiClient espClient;
-PubSubClient mqttClient(espClient);
+WiFiClient espClientPlain;
+WiFiClientSecure espClientSecure;
+PubSubClient mqttClient;
+bool ntpSynced = false;
+volatile bool portalRequested = false;
 
 struct ControlConfig {
   float targetTemp;     // 29.0 °C
@@ -188,7 +203,52 @@ struct ControlConfig {
 SensorData latestSensorState;
 QueueHandle_t sensorQueue;
 
-// --- 8. ĐỌC / GHI CẤU HÌNH WIFIMANAGER VÀO NVS & BUILD TOPICS ---
+// --- 8. KIỂM TRA AN TOÀN BROKER / DEVICE ID & ĐỌC / GHI NVS ---
+bool isBlockedPublicBroker(const char* host) {
+  if (host == NULL || strlen(host) == 0) return false;
+  if (strcasecmp(host, "broker.emqx.io") == 0) return true;
+  if (strcasecmp(host, "test.mosquitto.org") == 0) return true;
+  if (strcasecmp(host, "broker.hivemq.com") == 0) return true;
+  if (strcasecmp(host, "mqtt.eclipseprojects.io") == 0) return true;
+  return false;
+}
+
+bool isAllowedMqttBroker(const char* host) {
+  if (host == NULL) return false;
+  while (*host == ' ' || *host == '\t') host++;
+  if (strlen(host) == 0) return false;
+  return !isBlockedPublicBroker(host);
+}
+
+// Plaintext MQTT (mqtt_tls == false) chỉ được phép dùng cho fallback LAN tin cậy
+// (RFC1918 private IPv4, loopback, mosquitto, hoặc *.local). Mọi FQDN/IP Cloud bắt buộc TLS.
+bool isTrustedLanHost(const char* host) {
+  if (host == NULL) return false;
+  while (*host == ' ' || *host == '\t') host++;
+  size_t len = strlen(host);
+  if (len == 0) return false;
+  if (strcasecmp(host, "localhost") == 0 || strcasecmp(host, "mosquitto") == 0) return true;
+  if (len > 6 && strcasecmp(host + len - 6, ".local") == 0) return true;
+  int a = 0, b = 0, c = 0, d = 0;
+  char extra = 0;
+  if (sscanf(host, "%d.%d.%d.%d%c", &a, &b, &c, &d, &extra) == 4) {
+    if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) return false;
+    if (a == 10) return true;
+    if (a == 192 && b == 168) return true;
+    if (a == 172 && b >= 16 && b <= 31) return true;
+    if (a == 127) return true;
+  }
+  return false;
+}
+
+bool isValidPhysicalDeviceId(const char* devid) {
+  if (devid == NULL || strlen(devid) == 0) return false;
+#if USE_MOCK_SENSORS == 0
+  if (strcmp(devid, LEGACY_SIM_DEV_ID) == 0) return false;
+#endif
+  return true;
+}
+
 void buildTopics() {
   snprintf(TOPIC_TELEMETRY, sizeof(TOPIC_TELEMETRY), "swiftlet/telemetry/%s", DEVICE_ID);
   snprintf(TOPIC_HEARTBEAT, sizeof(TOPIC_HEARTBEAT), "swiftlet/heartbeat/%s", DEVICE_ID);
@@ -197,29 +257,52 @@ void buildTopics() {
   snprintf(TOPIC_STATUS,    sizeof(TOPIC_STATUS),    "swiftlet/status/%s",    DEVICE_ID);
 }
 
-void loadWiFiManagerConfig() {
+bool loadWiFiManagerConfig() {
+  bool requiresReconfig = false;
+
   prefs.begin("swc_wifi", true); // read-only
-  // getString trả về số ký tự đọc được; nếu key chưa tồn tại → giữ nguyên giá trị default
   prefs.getString("mqtt_host", wm_mqtt_host, sizeof(wm_mqtt_host));
   prefs.getString("mqtt_user", wm_mqtt_user, sizeof(wm_mqtt_user));
   prefs.getString("mqtt_pass", wm_mqtt_pass, sizeof(wm_mqtt_pass));
   prefs.getString("device_id", wm_device_id, sizeof(wm_device_id));
   wm_mqtt_port = prefs.getInt("mqtt_port", DEFAULT_MQTT_PORT);
+  wm_mqtt_tls  = prefs.getBool("mqtt_tls", DEFAULT_MQTT_TLS);
   prefs.end();
 
+  if (!isAllowedMqttBroker(wm_mqtt_host)) {
+    Serial.print("[NVS GUARD] Refusing missing/public MQTT broker from NVS: '");
+    Serial.print(wm_mqtt_host);
+    Serial.println("' — clearing host and requiring portal reconfiguration.");
+    strlcpy(wm_mqtt_host, DEFAULT_MQTT_HOST, sizeof(wm_mqtt_host));
+    wm_mqtt_port = DEFAULT_MQTT_PORT;
+    requiresReconfig = true;
+  }
+
+  if (!isValidPhysicalDeviceId(wm_device_id)) {
+    Serial.print("[NVS GUARD] Refusing empty/duplicate simulator Device ID from NVS: '");
+    Serial.print(wm_device_id);
+    Serial.println("' — resetting form default to " DEFAULT_DEVICE_ID ".");
+    strlcpy(wm_device_id, DEFAULT_DEVICE_ID, sizeof(wm_device_id));
+    requiresReconfig = true;
+  }
+
   Serial.println("[NVS] WiFi/MQTT config loaded:");
-  Serial.print("  MQTT Host:  "); Serial.println(wm_mqtt_host);
+  Serial.print("  MQTT Host:  "); Serial.println(strlen(wm_mqtt_host) > 0 ? wm_mqtt_host : "<UNCONFIGURED>");
   Serial.print("  MQTT Port:  "); Serial.println(wm_mqtt_port);
+  Serial.print("  MQTT TLS:   "); Serial.println(wm_mqtt_tls ? "ENABLED (WiFiClientSecure + CA)" : "DISABLED (Trusted LAN)");
   Serial.print("  Device ID:  "); Serial.println(wm_device_id);
+  return requiresReconfig;
 }
 
 void saveWiFiManagerConfig(const char* host, const char* user,
-                           const char* pass, const char* devid, int port) {
+                           const char* pass, const char* devid,
+                           int port, bool useTls) {
   strlcpy(wm_mqtt_host, host,  sizeof(wm_mqtt_host));
   strlcpy(wm_mqtt_user, user,  sizeof(wm_mqtt_user));
   strlcpy(wm_mqtt_pass, pass,  sizeof(wm_mqtt_pass));
   strlcpy(wm_device_id, devid, sizeof(wm_device_id));
   wm_mqtt_port = (port > 0) ? port : DEFAULT_MQTT_PORT;
+  wm_mqtt_tls  = useTls;
 
   prefs.begin("swc_wifi", false);
   prefs.putString("mqtt_host", wm_mqtt_host);
@@ -227,93 +310,184 @@ void saveWiFiManagerConfig(const char* host, const char* user,
   prefs.putString("mqtt_pass", wm_mqtt_pass);
   prefs.putString("device_id", wm_device_id);
   prefs.putInt("mqtt_port",    wm_mqtt_port);
+  prefs.putBool("mqtt_tls",    wm_mqtt_tls);
   prefs.end();
 
-  Serial.println("[NVS] WiFi/MQTT config saved.");
+  Serial.println("[NVS] WiFi/MQTT config saved:");
+  Serial.print("  MQTT Host:  "); Serial.println(strlen(wm_mqtt_host) > 0 ? wm_mqtt_host : "<UNCONFIGURED>");
+  Serial.print("  MQTT Port:  "); Serial.println(wm_mqtt_port);
+  Serial.print("  MQTT TLS:   "); Serial.println(wm_mqtt_tls ? "ENABLED (WiFiClientSecure + CA)" : "DISABLED (Trusted LAN)");
+  Serial.print("  Device ID:  "); Serial.println(wm_device_id);
 }
 
-// --- 9. KHỞI ĐỘNG WIFIMANAGER (1 WI-FI / 1 SERVER) ---
-void startWiFiManager() {
-  // Kiểm tra nút RESET: Giữ BOOT (GPIO 0) khi cắm nguồn > RESET_HOLD_MS
-  pinMode(PIN_RESET_BTN, INPUT_PULLUP);
-  delay(100);
-  if (digitalRead(PIN_RESET_BTN) == LOW) {
-    unsigned long held = millis();
-    while (digitalRead(PIN_RESET_BTN) == LOW) {
-      if (millis() - held > RESET_HOLD_MS) {
-        Serial.println("[WiFiManager] RESET button held — clearing WiFi & NVS config!");
-        WiFiManager wmTmp;
-        wmTmp.resetSettings(); // Xóa SSID/Pass đã lưu trong WiFi stack
-        prefs.begin("swc_wifi", false);
-        prefs.clear();
-        prefs.end();
-        Serial.println("[WiFiManager] Done. Restarting...");
-        delay(500);
-        ESP.restart();
-      }
-    }
+bool parseTlsFlag(const char* raw) {
+  if (raw == NULL) return false;
+  while (*raw == ' ' || *raw == '\t') raw++;
+  return (raw[0] == '1' || raw[0] == 't' || raw[0] == 'T' || raw[0] == 'y' || raw[0] == 'Y');
+}
+
+// Delay phân đoạn để thoát ngay lập tức khi người dùng nhấn giữ BOOT mở Portal
+void delayCheckingPortal(unsigned long totalMs) {
+  unsigned long startMs = millis();
+  while (millis() - startMs < totalMs) {
+    if (portalRequested) return;
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+}
+
+void configureMqttTransport() {
+  if (wm_mqtt_tls) {
+    // Strict certificate and hostname verification using official deployment CA.
+    // setInsecure() is strictly forbidden; never downgrade to plaintext.
+    espClientSecure.setCACert(EMQX_ROOT_CA);
+    espClientSecure.setTimeout(5); // Giới hạn 5 giây cho TLS/socket để không chặn nút BOOT
+    mqttClient.setClient(espClientSecure);
+  } else {
+    espClientPlain.setTimeout(5);
+    mqttClient.setClient(espClientPlain);
+  }
+  mqttClient.setServer(wm_mqtt_host, wm_mqtt_port);
+  mqttClient.setBufferSize(768);
+  mqttClient.setKeepAlive(30);
+  mqttClient.setCallback(mqttCallback);
+}
+
+bool syncTimeForTls() {
+  if (!wm_mqtt_tls) return true;
+  time_t now = time(nullptr);
+  if ((unsigned long)now >= NTP_VALID_EPOCH) {
+    ntpSynced = true;
+    return true;
   }
 
-  // Nạp cấu hình MQTT / Device ID đã lưu trong NVS
-  loadWiFiManagerConfig();
+  Serial.println("[NTP] Synchronizing UTC clock for TLS certificate verification...");
+  configTime(0, 0, "pool.ntp.org", "time.google.com", "time.cloudflare.com");
+  unsigned long startMs = millis();
+  while (millis() - startMs < NTP_SYNC_TIMEOUT_MS) {
+    if (portalRequested) {
+      Serial.println("[NTP] Interrupted by BOOT portal request.");
+      return false;
+    }
+    now = time(nullptr);
+    if ((unsigned long)now >= NTP_VALID_EPOCH) {
+      ntpSynced = true;
+      Serial.print("[NTP] Clock synced (epoch=");
+      Serial.print((unsigned long)now);
+      Serial.println(").");
+      return true;
+    }
+    vTaskDelay(pdMS_TO_TICKS(200));
+  }
 
+  Serial.println("[NTP] Sync timeout — will retry before TLS handshake (no plaintext downgrade).");
+  return false;
+}
+
+// Task độc lập theo dõi nút BOOT (GPIO 0) mỗi 50ms để không bao giờ bị chặn bởi NTP/TLS/MQTT
+void Task_ButtonMonitor(void *pvParameters) {
+  pinMode(PIN_RESET_BTN, INPUT_PULLUP);
+  unsigned long downSince = 0;
+  for (;;) {
+    if (digitalRead(PIN_RESET_BTN) == LOW) {
+      if (downSince == 0) {
+        downSince = millis();
+      } else if (!portalRequested && (millis() - downSince >= PORTAL_HOLD_MS)) {
+        portalRequested = true;
+        Serial.println("[BOOT] Hold >= 3s detected — requesting safe Config Portal reopen (NVS preserved)...");
+      }
+    } else {
+      downSince = 0;
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+}
+
+bool runConfigPortal(bool forcePortal) {
   WiFiManager wm;
   wm.setTitle("SwiftletCare Node Config");
   wm.setConfigPortalTimeout(PORTAL_TIMEOUT_SEC);
 
-  // ---- Custom Parameters hiển thị trong form Captive Portal ----
   char port_str[6];
   snprintf(port_str, sizeof(port_str), "%d", wm_mqtt_port);
+  char tls_str[2];
+  snprintf(tls_str, sizeof(tls_str), "%d", wm_mqtt_tls ? 1 : 0);
 
-  WiFiManagerParameter p_sep1("<hr><b>MQTT Broker</b>");
-  WiFiManagerParameter p_mqtt_host("mqtt_host", "MQTT Broker Host",       wm_mqtt_host, 64);
-  WiFiManagerParameter p_mqtt_port("mqtt_port", "MQTT Port (1883/8883)",  port_str,     6);
-  WiFiManagerParameter p_mqtt_user("mqtt_user", "MQTT Username (tuy chon)", wm_mqtt_user, 32);
-  WiFiManagerParameter p_mqtt_pass("mqtt_pass", "MQTT Password (tuy chon)", wm_mqtt_pass, 32);
+  WiFiManagerParameter p_sep1("<hr><b>MQTT Broker (Cloud TLS or Trusted LAN)</b>");
+  WiFiManagerParameter p_mqtt_host("mqtt_host", "MQTT Broker Host (FQDN or LAN IP)", wm_mqtt_host, sizeof(wm_mqtt_host) - 1);
+  WiFiManagerParameter p_mqtt_port("mqtt_port", "MQTT Port (8883 TLS / 59883 LAN)",  port_str,     sizeof(port_str) - 1);
+  WiFiManagerParameter p_mqtt_tls ("mqtt_tls",  "MQTT TLS (1=Cloud TLS, 0=LAN)",     tls_str,      sizeof(tls_str) - 1);
+  WiFiManagerParameter p_mqtt_user("mqtt_user", "MQTT Username",                     wm_mqtt_user, sizeof(wm_mqtt_user) - 1);
+  WiFiManagerParameter p_mqtt_pass("mqtt_pass", "MQTT Password",                     wm_mqtt_pass, sizeof(wm_mqtt_pass) - 1);
   WiFiManagerParameter p_sep2("<hr><b>Device</b>");
-  WiFiManagerParameter p_device_id("device_id", "Device ID (SWC-DEMO-NODE-xxx)", wm_device_id, 32);
+  WiFiManagerParameter p_device_id("device_id", "Device ID (SWC-NODE-36C98D)",       wm_device_id, sizeof(wm_device_id) - 1);
 
   wm.addParameter(&p_sep1);
   wm.addParameter(&p_mqtt_host);
   wm.addParameter(&p_mqtt_port);
+  wm.addParameter(&p_mqtt_tls);
   wm.addParameter(&p_mqtt_user);
   wm.addParameter(&p_mqtt_pass);
   wm.addParameter(&p_sep2);
   wm.addParameter(&p_device_id);
 
-  // Tên AP Captive Portal (có mật khẩu provisioning tối thiểu 8 ký tự, tránh mở AP trống)
-  // NOTE: Port 8883 trên WiFiClient thường KHÔNG phải MQTT TLS; chỉ bật TLS khi dùng WiFiClientSecure + CA cert.
+  // WPA2-protected Captive Portal AP
   const char* apPass = "Swiftlet#2026";
-  Serial.println("[WiFiManager] Starting autoConnect (AP: SwiftletCare_Config, WPA2 protected)...");
-  bool ok = wm.autoConnect("SwiftletCare_Config", apPass);
+  bool ok = false;
+  if (forcePortal) {
+    Serial.println("[WiFiManager] Opening WPA2 Config Portal (SwiftletCare_Config)...");
+    ok = wm.startConfigPortal("SwiftletCare_Config", apPass);
+  } else {
+    Serial.println("[WiFiManager] Starting autoConnect (AP: SwiftletCare_Config, WPA2 protected)...");
+    ok = wm.autoConnect("SwiftletCare_Config", apPass);
+  }
 
   if (!ok) {
     // FR-CTRL-05 / NFR-REL-01: KHÔNG gọi ESP.restart() khi portal timeout để tránh restart loop
     // làm gián đoạn local AUTO control khi mất Wi-Fi/Cloud.
+    buildTopics();
     Serial.println("[WiFiManager] Portal timeout — continuing in OFFLINE LOCAL AUTO mode (no restart loop).");
-    return;
+    return false;
   }
 
   int parsedPort = atoi(p_mqtt_port.getValue());
-  if (parsedPort == 8883) {
-    Serial.println("[SECURITY WARNING] Port 8883 configured on plain WiFiClient: NOT TLS until WiFiClientSecure + CA cert is enabled.");
+  bool parsedTls = parseTlsFlag(p_mqtt_tls.getValue());
+
+  // Lưu custom params mà user đã nhập vào NVS (chỉ lưu nếu không vi phạm public broker/duplicate ID)
+  const char* enteredHost = p_mqtt_host.getValue();
+  const char* enteredDev  = p_device_id.getValue();
+  if (!isAllowedMqttBroker(enteredHost)) {
+    Serial.println("[SECURITY] Rejected empty or public MQTT broker in portal — keeping MQTT disabled.");
+    enteredHost = "";
+  }
+  if (!isValidPhysicalDeviceId(enteredDev)) {
+    Serial.println("[SECURITY] Rejected empty or duplicate simulator Device ID — using " DEFAULT_DEVICE_ID ".");
+    enteredDev = DEFAULT_DEVICE_ID;
   }
 
-  // Lưu custom params mà user đã nhập vào NVS
   saveWiFiManagerConfig(
-    p_mqtt_host.getValue(),
+    enteredHost,
     p_mqtt_user.getValue(),
     p_mqtt_pass.getValue(),
-    p_device_id.getValue(),
-    atoi(p_mqtt_port.getValue())
+    enteredDev,
+    parsedPort,
+    parsedTls
   );
 
-  // Rebuild MQTT topics với Device ID mới
   buildTopics();
-
   Serial.println("[WiFiManager] WiFi connected!");
   Serial.print("  SSID: "); Serial.println(WiFi.SSID());
   Serial.print("  IP:   "); Serial.println(WiFi.localIP());
+  return true;
+}
+
+// --- 9. KHỞI ĐỘNG WIFIMANAGER (1 WI-FI / 1 SERVER) ---
+void startWiFiManager() {
+  // Cấu hình chân BOOT (GPIO 0) cho runtime portal reopening (KHÔNG giữ lúc cấp nguồn).
+  pinMode(PIN_RESET_BTN, INPUT_PULLUP);
+
+  // Nạp cấu hình MQTT / Device ID đã lưu trong NVS; kiểm tra legacy public broker / duplicate ID
+  bool requiresReconfig = loadWiFiManagerConfig();
+  runConfigPortal(requiresReconfig);
 }
 
 // --- 10. LOCAL RULE-BASED AUTOMATIC CONTROL ENGINE ---
@@ -471,25 +645,69 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 
 void Task_NetworkManager(void *pvParameters) {
   // WiFi đã được kết nối bởi startWiFiManager() trong setup().
-  // Task này chỉ duy trì MQTT và gửi telemetry / heartbeat.
-  mqttClient.setServer(wm_mqtt_host, wm_mqtt_port);
-  mqttClient.setBufferSize(768);
-  mqttClient.setCallback(mqttCallback);
+  // Task này duy trì MQTT (Cloud TLS hoặc Trusted LAN), NTP sync, telemetry / heartbeat,
+  // và phản hồi ngay cờ portalRequested từ Task_ButtonMonitor.
+  configureMqttTransport();
 
   SensorData sData;
   TickType_t lastTelemetryTick = 0;
   TickType_t lastHeartbeatTick = 0;
 
   for (;;) {
+    // 0a. Mở lại WiFiManager Portal an toàn sau khi boot khi Task_ButtonMonitor phát hiện giữ BOOT >= 3s
+    if (portalRequested) {
+      portalRequested = false;
+      Serial.println("[WiFiManager] Reopening Config Portal (existing NVS & swc_cfg preserved)...");
+      if (mqttClient.connected()) {
+        mqttClient.disconnect();
+      }
+      espClientSecure.stop();
+      espClientPlain.stop();
+      runConfigPortal(true);
+      ntpSynced = false;
+      configureMqttTransport();
+      continue;
+    }
+
+    // 0b. Guard an toàn: từ chối kết nối MQTT nếu thiếu broker, dùng public broker, trùng ID simulator,
+    // cấu hình cổng TLS 8883 mà tắt TLS, hoặc dùng plaintext cho host ngoài LAN tin cậy (không tự hạ cấp TLS).
+    if (!isAllowedMqttBroker(wm_mqtt_host) || !isValidPhysicalDeviceId(wm_device_id)) {
+      Serial.println("[MQTT REFUSED] Broker missing/public or Device ID invalid/duplicate — MQTT disabled (Offline AUTO active).");
+      delayCheckingPortal(15000);
+      continue;
+    }
+    if (!wm_mqtt_tls && (wm_mqtt_port == 8883 || !isTrustedLanHost(wm_mqtt_host))) {
+      Serial.println("[SECURITY REFUSED] Plaintext MQTT is restricted to trusted private LAN fallback only — enable mqtt_tls=1 for remote/Cloud brokers.");
+      delayCheckingPortal(15000);
+      continue;
+    }
+
     // 1. Quản lý kết nối WiFi & MQTT (Auto-Reconnect)
     if (WiFi.status() != WL_CONNECTED) {
       Serial.println("[WiFi] Lost connection, reconnecting...");
       WiFi.reconnect();
-      vTaskDelay(pdMS_TO_TICKS(5000));
+      delayCheckingPortal(5000);
       continue;
     }
 
+    if (wm_mqtt_tls && !ntpSynced) {
+      if (!syncTimeForTls()) {
+        delayCheckingPortal(5000);
+        continue;
+      }
+    }
+
     if (!mqttClient.connected()) {
+      IPAddress resolvedIp;
+      bool dnsOk = (WiFi.hostByName(wm_mqtt_host, resolvedIp) == 1);
+      Serial.print("[NET DIAG] Host="); Serial.print(wm_mqtt_host);
+      Serial.print(" Port="); Serial.print(wm_mqtt_port);
+      Serial.print(" TLS="); Serial.print(wm_mqtt_tls ? "1" : "0");
+      Serial.print(" DNS="); Serial.print(WiFi.dnsIP());
+      Serial.print(" Resolved="); Serial.print(dnsOk ? resolvedIp.toString() : String("FAILED"));
+      Serial.print(" Heap="); Serial.print(ESP.getFreeHeap());
+      Serial.print(" StackFree="); Serial.println(uxTaskGetStackHighWaterMark(NULL));
+
       char offline_payload[] = "{\"status\":\"offline\"}";
       bool ok = (strlen(MQTT_USER) > 0)
         ? mqttClient.connect(DEVICE_ID, MQTT_USER, MQTT_PASSWORD,
@@ -500,10 +718,32 @@ void Task_NetworkManager(void *pvParameters) {
       if (ok) {
         mqttClient.publish(TOPIC_STATUS, "{\"status\":\"online\"}", true);
         mqttClient.subscribe(TOPIC_COMMAND, 1);
-        Serial.print("[MQTT] Connected → ");
+        Serial.print("[MQTT] Connected (");
+        Serial.print(wm_mqtt_tls ? "TLS" : "LAN");
+        Serial.print(") → ");
         Serial.print(wm_mqtt_host); Serial.print(":"); Serial.println(wm_mqtt_port);
       } else {
-        vTaskDelay(pdMS_TO_TICKS(3000));
+        int rc = mqttClient.state();
+        Serial.print("[MQTT] Connect failed, rc=");
+        Serial.println(rc);
+        if (wm_mqtt_tls) {
+          char tlsErr[128] = {0};
+          int errCode = espClientSecure.lastError(tlsErr, sizeof(tlsErr));
+          Serial.print("[TLS DIAG] lastError code=");
+          Serial.print(errCode);
+          Serial.print(" msg=");
+          Serial.println(strlen(tlsErr) > 0 ? tlsErr : "<none>");
+          if (dnsOk) {
+            // Chẩn đoán TCP thuần tới cổng broker (không gửi dữ liệu MQTT/credential)
+            WiFiClient tcpProbe;
+            bool tcpOk = tcpProbe.connect(resolvedIp, wm_mqtt_port, 3000);
+            tcpProbe.stop();
+            Serial.print("[TCP DIAG] Raw TCP connect to ");
+            Serial.print(resolvedIp); Serial.print(":"); Serial.print(wm_mqtt_port);
+            Serial.println(tcpOk ? " -> REACHABLE" : " -> UNREACHABLE/BLOCKED");
+          }
+        }
+        delayCheckingPortal(3000);
         continue;
       }
     }
@@ -579,7 +819,6 @@ void Task_NetworkManager(void *pvParameters) {
       hb["deviceId"] = DEVICE_ID;
       hb["uptime"]   = millis() / 1000;
       hb["ip"]       = WiFi.localIP().toString();
-      hb["ssid"]     = WiFi.SSID();
       hb["freeHeap"] = ESP.getFreeHeap();
       hb["mockMode"] = (USE_MOCK_SENSORS == 1);
 
@@ -635,9 +874,10 @@ void setup() {
   sensorQueue = xQueueCreate(1, sizeof(SensorData));
 
   // Gán FreeRTOS Task vào từng Core
-  xTaskCreatePinnedToCore(Task_ControlLoop,   "Task_Control", 4096, NULL, 3, NULL, 1); // Core 1
-  xTaskCreatePinnedToCore(Task_NetworkManager,"Task_Network", 8192, NULL, 2, NULL, 0); // Core 0
-  // Stack 8192 cho Task_Network vì WiFiManager + PubSubClient dùng khá nhiều stack
+  xTaskCreatePinnedToCore(Task_ControlLoop,   "Task_Control", 4096,  NULL, 3, NULL, 1); // Core 1
+  xTaskCreatePinnedToCore(Task_ButtonMonitor, "Task_BootBtn", 2048,  NULL, 1, NULL, 1); // Core 1 (50ms poll, không bị chặn bởi TLS/NTP)
+  xTaskCreatePinnedToCore(Task_NetworkManager,"Task_Network", 12288, NULL, 2, NULL, 0); // Core 0
+  // Stack 12288 cho Task_Network để đủ headroom cho mbedTLS (WiFiClientSecure) + WiFiManager + PubSubClient
 }
 
 void loop() {
