@@ -1,4 +1,28 @@
 import { statusMeta } from './devicesMockData'
+import { formatRelativeTime } from '../../../../features/telemetry/provenance.js'
+
+function formatDeviceLastSeen(device) {
+  const isOfflineOrStale =
+    device.status === 'OFFLINE' || device.status === 'STALE' || device.status === 'UNKNOWN'
+  const raw = device.lastSeenAt || device.lastSeen
+  if (!raw || raw === '--') return '--'
+  if (typeof raw === 'string' && raw.trim() === 'Vừa xong') {
+    return isOfflineOrStale ? '--' : raw
+  }
+  const parsed = Date.parse(raw)
+  if (!Number.isNaN(parsed)) {
+    const rel = formatRelativeTime(raw)
+    if (isOfflineOrStale && (rel === 'vài giây trước' || rel === 'Vừa xong')) {
+      return new Date(parsed).toLocaleTimeString('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    }
+    return rel
+  }
+  return String(raw)
+}
 
 function DeviceIcon({ type }) {
   if (type === 'CONTROLLER') {
@@ -83,7 +107,7 @@ function DeviceTable({
 
       <div className="device-table-body">
         {devices.map((device) => {
-          const status = statusMeta[device.status]
+          const status = statusMeta[device.status] || statusMeta.UNKNOWN
 
           return (
             <button
@@ -106,7 +130,7 @@ function DeviceTable({
                 <span>
                   <strong>{device.name}</strong>
                   <small>
-                    {device.id} · {device.typeLabel}
+                    {device.nodeId || device.code || device.id} · {device.typeLabel}
                   </small>
                 </span>
               </span>
@@ -126,13 +150,13 @@ function DeviceTable({
 
               <span className="device-signal-cell">
                 <WifiIcon />
-                {device.signal !== null
+                {device.status === 'ONLINE' && device.signal !== null && device.signal !== undefined
                   ? `${device.signal} dBm`
                   : '--'}
               </span>
 
               <span className="device-last-seen">
-                {device.lastSeen}
+                {formatDeviceLastSeen(device)}
               </span>
 
               <span className="device-row-arrow">→</span>

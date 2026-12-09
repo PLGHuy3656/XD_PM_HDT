@@ -19,8 +19,10 @@ export function normalizeDevice(raw) {
   const rawStatus = String(raw.status || 'OFFLINE').toUpperCase()
   const status = ['ONLINE', 'ACTIVE', 'HEALTHY'].includes(rawStatus)
     ? 'ONLINE'
-    : ['WARNING', 'DEGRADED'].includes(rawStatus)
-      ? 'WARNING'
+    : ['WARNING', 'DEGRADED', 'STALE'].includes(rawStatus)
+      ? rawStatus === 'STALE'
+        ? 'STALE'
+        : 'WARNING'
       : 'OFFLINE'
 
   const rawType = String(raw.type || raw.device_type || 'SENSOR').toUpperCase()
@@ -41,9 +43,13 @@ export function normalizeDevice(raw) {
     'Thiết bị IoT'
 
   const code = raw.node_id || raw.code || raw.device_code || raw.id || ''
+  const rawSignal = raw.signal != null ? Number(raw.signal) : raw.rssi != null ? Number(raw.rssi) : null
+  const signal = status === 'ONLINE' && Number.isFinite(rawSignal) ? rawSignal : null
+  const rawLastSeen = raw.lastSeen || raw.last_seen || raw.last_ping || null
 
   return {
     id: raw.id || raw.device_id || 'unknown-device',
+    nodeId: raw.node_id || raw.nodeId || code,
     code,
     name: raw.name || raw.device_name || code || 'Thiết bị không tên',
     type,
@@ -53,8 +59,9 @@ export function normalizeDevice(raw) {
     zoneName: raw.zoneName || raw.zone_name || '',
     status,
     firmware: raw.firmware || raw.firmware_version || 'v1.0.0',
-    signal: raw.signal != null ? Number(raw.signal) : raw.rssi != null ? Number(raw.rssi) : -60,
-    lastSeen: raw.lastSeen || raw.last_seen || raw.last_ping || 'Vừa xong',
+    signal,
+    lastSeen: rawLastSeen || '--',
+    lastSeenAt: rawLastSeen,
     description:
       raw.description ||
       (type === 'CAMERA'
