@@ -17,24 +17,30 @@ echo "[INIT] Initializing SwiftletCare isolated PostgreSQL demo databases..."
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
     CREATE USER management_user WITH PASSWORD '$MANAGEMENT_DB_PASSWORD';
     CREATE DATABASE management_db OWNER management_user;
+    REVOKE CONNECT ON DATABASE management_db FROM PUBLIC;
+    GRANT CONNECT ON DATABASE management_db TO management_user;
 
     CREATE USER iot_user WITH PASSWORD '$IOT_DB_PASSWORD';
     CREATE DATABASE iot_db OWNER iot_user;
+    REVOKE CONNECT ON DATABASE iot_db FROM PUBLIC;
+    GRANT CONNECT ON DATABASE iot_db TO iot_user;
 
     CREATE USER ai_user WITH PASSWORD '$AI_DB_PASSWORD';
     CREATE DATABASE ai_db OWNER ai_user;
+    REVOKE CONNECT ON DATABASE ai_db FROM PUBLIC;
+    GRANT CONNECT ON DATABASE ai_db TO ai_user;
 
     CREATE USER notification_user WITH PASSWORD '$NOTIFICATION_DB_PASSWORD';
     CREATE DATABASE notification_db OWNER notification_user;
+    REVOKE CONNECT ON DATABASE notification_db FROM PUBLIC;
+    GRANT CONNECT ON DATABASE notification_db TO notification_user;
 
     CREATE USER analytics_user WITH PASSWORD '$ANALYTICS_DB_PASSWORD';
     CREATE DATABASE analytics_db OWNER analytics_user;
+    REVOKE CONNECT ON DATABASE analytics_db FROM PUBLIC;
+    GRANT CONNECT ON DATABASE analytics_db TO analytics_user;
 
     CREATE USER analytics_reader WITH PASSWORD '$ANALYTICS_READER_PASSWORD';
-    GRANT CONNECT ON DATABASE management_db TO analytics_reader;
-    GRANT CONNECT ON DATABASE iot_db TO analytics_reader;
-    GRANT CONNECT ON DATABASE ai_db TO analytics_reader;
-    GRANT CONNECT ON DATABASE notification_db TO analytics_reader;
 EOSQL
 
 echo "[INIT] Applying Management Service schema & seed..."

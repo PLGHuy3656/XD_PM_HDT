@@ -104,14 +104,16 @@ def create_gateway_app() -> FastAPI:
     application.add_middleware(PathSecurityMiddleware)
     application.add_middleware(CorrelationIdMiddleware)
 
-    # CORS middleware
+    # CORS middleware — never pair wildcard '*' with allow_credentials=True
     origins = [o.strip() for o in settings.allowed_origins.split(",") if o.strip()]
+    allow_credentials = True
     if "*" in origins:
         origins = ["*"]
+        allow_credentials = False
     application.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
-        allow_credentials=True,
+        allow_credentials=allow_credentials,
         allow_methods=["*"],
         allow_headers=["*"],
     )
