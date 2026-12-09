@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import AppLayout from '../../../components/layout/AppLayout'
 import EnvironmentSelect from '../../../components/ui/Select'
 import { LoadingSpinner, ErrorMessage, EmptyState } from '../../../components/common/feedback/index.js'
 
+import { techniciansApi } from '../../../api/modules/techniciansApi.js'
+import { USE_MOCK } from '../../../api/config.js'
 import { useTechnicianData } from '../../../features/technicians/hooks/useTechnicianData'
 import { formatFarmOptionLabel } from '../../../features/farms/adapters/farmAdapter.js'
 
@@ -49,6 +51,144 @@ function InstallationPage() {
   const [registerForm, setRegisterForm] = useState(EMPTY_REGISTER_FORM)
   const [registerError, setRegisterError] = useState('')
   const [registerSubmitting, setRegisterSubmitting] = useState(false)
+
+  // HW01-CP3: 5-stage installation workflow state
+  const [installations, setInstallations] = useState([])
+  const [installationsLoading, setInstallationsLoading] = useState(false)
+  const [busyInstallId, setBusyInstallId] = useState(null)
+
+  const loadInstallations = useCallback(async () => {
+    if (USE_MOCK || !selectedFarmId) {
+      setInstallations([])
+      return
+    }
+    setInstallationsLoading(true)
+    try {
+      const data = await techniciansApi.listInstallations(selectedFarmId)
+      setInstallations(Array.isArray(data) ? data : [])
+    } catch {
+      setInstallations([])
+    } finally {
+      setInstallationsLoading(false)
+    }
+  }, [selectedFarmId])
+
+  useEffect(() => {
+    loadInstallations()
+  }, [loadInstallations])
+
+  const installationByDeviceId = useMemo(() => {
+    const map = {}
+    for (const inst of installations) {
+      if (inst?.device_id) map[String(inst.device_id)] = inst
+    }
+    return map
+  }, [installations])
+
+  const handleAttachExistingDevice = async (device) => {
+    const devUuid = device.deviceId || device.id
+    if (!selectedFarmId || !devUuid) return
+    setBusyInstallId(devUuid)
+    setActionError('')
+    setNotice('')
+    try {
+      const created = await techniciansApi.createInstallation({
+        existing_device_id: devUuid,
+        farm_id: selectedFarmId,
+        zone_id: device.zoneId || null,
+      })
+      setNotice(`Đã khởi tạo quy trình lắp đặt 5 bước cho thiết bị ${created.node_id} (REGISTERED).`)
+      await loadInstallations()
+    } catch (err) {
+      setActionError(err?.message || 'Không thể gắn thiết bị vào quy trình lắp đặt.')
+    } finally {
+      setBusyInstallId(null)
+    }
+  }
+
+  const handleSaveInstConfig = async (inst) => {
+    setBusyInstallId(inst.installation_id)
+    setActionError('')
+    setNotice('')
+    try {
+      await techniciansApi.saveInstallationConfiguration(inst.installation_id, {
+        sampling_interval_sec: 5,
+        zone_id: inst.zone_id,
+      })
+      setNotice(`Đã lưu cấu hình lắp đặt cho ${inst.node_id} (CONFIGURED).`)
+      await loadInstallations()
+    } catch (err) {
+      setActionError(err?.message || 'Không thể lưu cấu hình lắp đặt.')
+    } finally {
+      setBusyInstallId(null)
+    }
+  }
+
+  const handleActivateInst = async (inst) => {
+    setBusyInstallId(inst.installation_id)
+    setActionError('')
+    setNotice('')
+    try {
+      const res = await techniciansApi.activateInstallation(inst.installation_id)
+      const pStatus = res?.validation_report?.provisioning?.status || 'PUBLISHED'
+      setNotice(`Đã kích hoạt ${inst.node_id} và gửi lệnh PROVISION_DEVICE (${pStatus}). Hãy bấm "Kiểm tra" để xác nhận ACK.`)
+      await loadInstallations()
+    } catch (err) {
+      setActionError(err?.message || 'Không thể kích hoạt và gửi lệnh PROVISION_DEVICE.')
+    } finally {
+      setBusyInstallId(null)
+    }
+  }
+
+  const handleRetryProvision = async (inst) => {
+    setBusyInstallId(inst.installation_id)
+    setActionError('')
+    setNotice('')
+    try {
+      const res = await techniciansApi.retryInstallationProvisioning(inst.installation_id)
+      const pStatus = res?.validation_report?.provisioning?.status || 'PUBLISHED'
+      setNotice(`Đã gửi lại lệnh PROVISION_DEVICE cho ${inst.node_id} (${pStatus}).`)
+      await loadInstallations()
+    } catch (err) {
+      setActionError(err?.message || 'Không thể gửi lại lệnh PROVISION_DEVICE.')
+    } finally {
+      setBusyInstallId(null)
+    }
+  }
+
+  const handleValidateInst = async (inst) => {
+    setBusyInstallId(inst.installation_id)
+    setActionError('')
+    setNotice('')
+    try {
+      const res = await techniciansApi.validateInstallation(inst.installation_id)
+      if (res?.passed) {
+        setNotice(`Kiểm tra lắp đặt ${inst.node_id} ĐẠT (bao gồm ACK PROVISION_DEVICE). Sẵn sàng bàn giao.`)
+      } else {
+        setActionError(`Kiểm tra ${inst.node_id} chưa đạt: ${(res?.failure_reasons || []).join(', ')}`)
+      }
+      await loadInstallations()
+    } catch (err) {
+      setActionError(err?.message || 'Không thể kiểm tra trạng thái lắp đặt.')
+    } finally {
+      setBusyInstallId(null)
+    }
+  }
+
+  const handleHandoverInst = async (inst) => {
+    setBusyInstallId(inst.installation_id)
+    setActionError('')
+    setNotice('')
+    try {
+      await techniciansApi.handoverInstallation(inst.installation_id)
+      setNotice(`Đã hoàn tất bàn giao thiết bị ${inst.node_id} (HANDED_OVER).`)
+      await loadInstallations()
+    } catch (err) {
+      setActionError(err?.message || 'Không thể bàn giao thiết bị.')
+    } finally {
+      setBusyInstallId(null)
+    }
+  }
 
   const zoneOptions = [
     { value: '', label: 'Chưa phân bổ Zone' },
@@ -315,14 +455,30 @@ function InstallationPage() {
                               />
                             </td>
                             <td>
-                              <button
-                                type="button"
-                                className="tech-ws-btn tech-ws-btn--primary"
-                                disabled={!isDirty || savingId === device.id}
-                                onClick={() => handleSaveZone(device)}
-                              >
-                                {savingId === device.id ? 'Đang lưu...' : 'Lưu Zone'}
-                              </button>
+                              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                                <button
+                                  type="button"
+                                  className="tech-ws-btn tech-ws-btn--primary"
+                                  disabled={!isDirty || savingId === device.id}
+                                  onClick={() => handleSaveZone(device)}
+                                >
+                                  {savingId === device.id ? 'Đang lưu...' : 'Lưu Zone'}
+                                </button>
+                                {!USE_MOCK &&
+                                  device.type !== 'CAMERA' &&
+                                  !installationByDeviceId[String(device.deviceId || device.id)] && (
+                                    <button
+                                      type="button"
+                                      className="tech-ws-btn"
+                                      disabled={busyInstallId === (device.deviceId || device.id)}
+                                      onClick={() => handleAttachExistingDevice(device)}
+                                    >
+                                      {busyInstallId === (device.deviceId || device.id)
+                                        ? 'Đang tạo...'
+                                        : 'Lắp đặt (5 bước)'}
+                                    </button>
+                                  )}
+                              </div>
                             </td>
                           </tr>
                         )
@@ -330,6 +486,160 @@ function InstallationPage() {
                     </tbody>
                   </table>
                 </div>
+              </section>
+            )}
+
+            {!USE_MOCK && (
+              <section className="tech-ws-card" style={{ marginTop: '16px' }} data-testid="tech-installation-workflow">
+                <div className="tech-ws-card__head">
+                  <div>
+                    <span className="tech-ws-eyebrow">03 · 5-STAGE INSTALLATION &amp; PROVISIONING</span>
+                    <h2>Quy trình lắp đặt, Provision MQTT &amp; Bàn giao</h2>
+                  </div>
+                  <button
+                    type="button"
+                    className="tech-ws-btn"
+                    onClick={loadInstallations}
+                    disabled={installationsLoading}
+                  >
+                    {installationsLoading ? 'Đang tải...' : 'Làm mới'}
+                  </button>
+                </div>
+
+                {installations.length === 0 ? (
+                  <p style={{ margin: 0, fontSize: '13px', color: '#64748b' }}>
+                    Chưa có hồ sơ lắp đặt nào cho nhà yến này. Chọn &quot;Lắp đặt (5 bước)&quot; ở bảng trên để gắn thiết bị hiện có hoặc đăng ký thiết bị mới.
+                  </p>
+                ) : (
+                  <div className="tech-ws-table-wrap">
+                    <table className="tech-ws-table">
+                      <thead>
+                        <tr>
+                          <th>Thiết bị</th>
+                          <th>Giai đoạn</th>
+                          <th>Provisioning MQTT</th>
+                          <th>Checklist kiểm tra</th>
+                          <th>Thao tác</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {installations.map((inst) => {
+                          const prov = inst.validation_report?.provisioning || {}
+                          const provStatus = prov.status || 'NOT_SENT'
+                          const checks = inst.validation_report?.checks || {}
+                          const canRetry =
+                            inst.status === 'ACTIVATED' &&
+                            ['FAILED', 'TIMEOUT', 'DISPATCH_FAILED', 'STALE_ACK', 'NOT_SENT'].includes(provStatus)
+                          const isBusy = busyInstallId === inst.installation_id
+
+                          return (
+                            <tr key={inst.installation_id}>
+                              <td>
+                                <strong style={{ display: 'block', color: '#102d3f' }}>{inst.node_id}</strong>
+                                <small style={{ color: '#64748b' }}>{inst.name || inst.device_type}</small>
+                              </td>
+                              <td>
+                                <span
+                                  className={`tech-badge ${
+                                    inst.status === 'HANDED_OVER' || inst.status === 'VALIDATED'
+                                      ? 'tech-badge--online'
+                                      : 'tech-badge--warning'
+                                  }`}
+                                >
+                                  {inst.status}
+                                </span>
+                              </td>
+                              <td>
+                                <strong style={{ display: 'block', fontSize: '12px' }}>{provStatus}</strong>
+                                {prov.command_id && (
+                                  <small style={{ color: '#64748b', fontSize: '11px' }}>
+                                    CMD: {String(prov.command_id).slice(0, 8)}…
+                                  </small>
+                                )}
+                                {prov.ack_message && (
+                                  <small style={{ display: 'block', color: '#475569', fontSize: '11px' }}>
+                                    {prov.ack_message}
+                                  </small>
+                                )}
+                              </td>
+                              <td style={{ fontSize: '11px', color: '#475569' }}>
+                                {Object.keys(checks).length === 0 ? (
+                                  <span>Chưa kiểm tra</span>
+                                ) : (
+                                  <div>
+                                    <div>Kết nối IoT: {checks.connectivity ? 'Đạt' : 'Chưa đạt'}</div>
+                                    <div>ACK Provision: {checks.provision_ack ? 'Đạt' : 'Chưa đạt'}</div>
+                                  </div>
+                                )}
+                              </td>
+                              <td>
+                                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                  {(inst.status === 'REGISTERED' || inst.status === 'CONFIGURED') && (
+                                    <button
+                                      type="button"
+                                      className="tech-ws-btn"
+                                      disabled={isBusy}
+                                      onClick={() => handleSaveInstConfig(inst)}
+                                    >
+                                      Lưu cấu hình
+                                    </button>
+                                  )}
+                                  {inst.status === 'CONFIGURED' && (
+                                    <button
+                                      type="button"
+                                      className="tech-ws-btn tech-ws-btn--primary"
+                                      disabled={isBusy}
+                                      onClick={() => handleActivateInst(inst)}
+                                    >
+                                      Kích hoạt &amp; Provision
+                                    </button>
+                                  )}
+                                  {inst.status === 'ACTIVATED' && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="tech-ws-btn tech-ws-btn--primary"
+                                        disabled={isBusy}
+                                        onClick={() => handleValidateInst(inst)}
+                                      >
+                                        Kiểm tra
+                                      </button>
+                                      {canRetry && (
+                                        <button
+                                          type="button"
+                                          className="tech-ws-btn"
+                                          disabled={isBusy}
+                                          onClick={() => handleRetryProvision(inst)}
+                                        >
+                                          Gửi lại Provision
+                                        </button>
+                                      )}
+                                    </>
+                                  )}
+                                  {inst.status === 'VALIDATED' && (
+                                    <button
+                                      type="button"
+                                      className="tech-ws-btn tech-ws-btn--primary"
+                                      disabled={isBusy}
+                                      onClick={() => handleHandoverInst(inst)}
+                                    >
+                                      Bàn giao
+                                    </button>
+                                  )}
+                                  {inst.status === 'HANDED_OVER' && (
+                                    <span style={{ fontSize: '12px', color: '#059669', fontWeight: 600 }}>
+                                      Đã bàn giao
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </section>
             )}
           </>

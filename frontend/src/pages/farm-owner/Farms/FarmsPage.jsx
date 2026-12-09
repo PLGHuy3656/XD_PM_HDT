@@ -5,6 +5,8 @@ import FarmDetailPanel from '../../../components/features/farm-owner/farms/FarmD
 import FarmRequestModal from '../../../components/features/farm-owner/farms/FarmRequestModal'
 import { initialFarmRequests } from '../../../components/features/farm-owner/farms/farmsMockData'
 import { useFarms } from '../../../features/farms/hooks/useFarms'
+import { useDevices } from '../../../features/devices/hooks/useDevices'
+import { useZoneTelemetry } from '../../../features/telemetry/hooks/useZoneTelemetry'
 import { USE_MOCK } from '../../../api/config.js'
 import { LoadingSpinner, ErrorMessage, EmptyState } from '../../../components/common/feedback/index.js'
 import './FarmsPage.css'
@@ -24,6 +26,13 @@ function FarmsPage() {
     deleteZone,
     refetch,
   } = useFarms()
+
+  const { devices: selectedFarmDevices } = useDevices(selectedFarmId, { requireFarmId: true })
+  const { byZoneId: zoneTelemetryById } = useZoneTelemetry(
+    selectedFarmId,
+    selectedFarm?.zones || [],
+    selectedFarmDevices,
+  )
 
   const [requests, setRequests] = useState(() => (USE_MOCK ? initialFarmRequests : []))
   const [requestModalOpen, setRequestModalOpen] = useState(false)
@@ -271,7 +280,11 @@ function FarmsPage() {
                 </div>
               </section>
 
-              <FarmDetailPanel farm={selectedFarm} />
+              <FarmDetailPanel
+                farm={selectedFarm}
+                zoneTelemetryById={zoneTelemetryById}
+                farmDevices={selectedFarmDevices}
+              />
             </div>
           </>
         )}

@@ -6,6 +6,14 @@ import {
   typeFilters,
   statusFilters,
 } from '../../../components/features/farm-owner/devices/devicesMockData'
+import {
+  REGISTERABLE_DEVICE_TYPES,
+  DEFAULT_REGISTER_TYPE,
+  registrationTypeMeta,
+  validateRegistration,
+  registeredNotice,
+  registrationErrorText,
+} from '../../../features/devices/deviceRegistration.js'
 
 import DeviceDetailPanel from '../../../components/features/farm-owner/devices/DeviceDetailPanel'
 import DeviceTable from '../../../components/features/farm-owner/devices/DeviceTable'
@@ -60,10 +68,13 @@ function DevicesPage() {
   const [statusFilter, setStatusFilter] = useState('ALL')
   const [typeFilter, setTypeFilter] = useState('ALL')
   const [selectedDeviceId, setSelectedDeviceId] = useState(null)
-  const [refreshLabel, setRefreshLabel] = useState('Vừa xong')
+  const [refreshLabel, setRefreshLabel] = useState('Làm mới')
   const [createOpen, setCreateOpen] = useState(false)
   const [editingDevice, setEditingDevice] = useState(null)
-  const [devForm, setDevForm] = useState({ node_id: '', name: '', zone_id: '', device_type: 'CONTROLLER' })
+  const [devForm, setDevForm] = useState({ name: '', zone_id: '', device_type: DEFAULT_REGISTER_TYPE })
+  const [formError, setFormError] = useState('')
+  const [createdBanner, setCreatedBanner] = useState(null)
+  const [copiedGeneratedId, setCopiedGeneratedId] = useState(false)
   const [actionError, setActionError] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -103,7 +114,7 @@ function DevicesPage() {
     devices.find((device) => device.id === selectedDeviceId) ?? null
 
   const onlineCount = devices.filter((device) => device.status === 'ONLINE').length
-  const warningCount = devices.filter((device) => device.status === 'WARNING').length
+  const warningCount = devices.filter((device) => ['WARNING', 'UNKNOWN', 'UNAVAILABLE'].includes(device.status)).length
   const offlineCount = devices.filter((device) => device.status === 'OFFLINE').length
   const farmDeviceCount = devices.length
 
@@ -116,16 +127,31 @@ function DevicesPage() {
   const handleRefresh = async () => {
     setRefreshLabel('Đang làm mới...')
     await refetchDevices()
-    setRefreshLabel('Vừa xong')
+    setRefreshLabel(`Cập nhật ${new Date().toLocaleTimeString('vi-VN')}`)
+  }
+
+  const handleCopyGeneratedId = async (nodeId) => {
+    if (!nodeId) return
+    try {
+      await navigator.clipboard.writeText(String(nodeId))
+      setCopiedGeneratedId(true)
+      setTimeout(() => setCopiedGeneratedId(false), 2000)
+    } catch {
+      // Clipboard unavailable
+    }
   }
 
   const handleSaveDevice = async (event) => {
     event.preventDefault()
     if (!selectedFarmId) return
     setActionError('')
-    if (!editingDevice && !devForm.node_id.trim()) {
-      setActionError('Vui lòng nhập Node ID thiết bị.')
-      return
+    setFormError('')
+    if (!editingDevice) {
+      const invalid = validateRegistration(devForm, { requireName: true })
+      if (invalid) {
+        setFormError(invalid)
+        return
+      }
     }
     setSubmitting(true)
     let res
@@ -137,20 +163,31 @@ function DevicesPage() {
       })
     } else {
       const payload = {
-        node_id: devForm.node_id.trim(),
         farm_id: selectedFarmId,
-        name: devForm.name.trim() || null,
-        device_type: devForm.device_type || 'CONTROLLER',
+        name: devForm.name.trim(),
+        device_type: devForm.device_type || DEFAULT_REGISTER_TYPE,
       }
       if (devForm.zone_id) payload.zone_id = devForm.zone_id
       res = await createDevice(payload)
     }
     setSubmitting(false)
     if (!res?.success) {
-      setActionError(res?.error || 'Không thể lưu thiết bị.')
+      if (editingDevice) setActionError(res?.error || 'Không thể lưu thiết bị.')
+      else setFormError(registrationErrorText(res?.error))
       return
     }
-    setDevForm({ node_id: '', name: '', zone_id: '', device_type: 'CONTROLLER' })
+    if (!editingDevice) {
+      const generatedNodeId = res?.data?.node_id || res?.data?.nodeId || ''
+      const createdType = res?.data?.device_type || devForm.device_type || DEFAULT_REGISTER_TYPE
+      setCreatedBanner({
+        name: devForm.name.trim(),
+        nodeId: generatedNodeId,
+        deviceType: createdType,
+        notice: registeredNotice(createdType),
+      })
+      setCopiedGeneratedId(false)
+    }
+    setDevForm({ name: '', zone_id: '', device_type: DEFAULT_REGISTER_TYPE })
     setEditingDevice(null)
     setCreateOpen(false)
   }
@@ -204,6 +241,9 @@ function DevicesPage() {
                 className="farm-button farm-button--primary"
                 onClick={() => {
                   setActionError('')
+                  setFormError('')
+                  setEditingDevice(null)
+                  setDevForm({ name: '', zone_id: '', device_type: DEFAULT_REGISTER_TYPE })
                   setCreateOpen(true)
                 }}
               >
@@ -230,6 +270,39 @@ function DevicesPage() {
             message={actionError || devicesError}
             onRetry={refetchDevices}
           />
+        )}
+
+        {createdBanner && (
+          <div className="device-register-notice" data-testid="owner-register-notice">
+            <div className="device-register-notice__head">
+              <strong>Đã đăng ký thành công: {createdBanner.name}</strong>
+              <button
+                type="button"
+                className="device-register-notice__close"
+                onClick={() => setCreatedBanner(null)}
+                aria-label="Đóng thông báo"
+              >
+                ×
+              </button>
+            </div>
+            {createdBanner.nodeId && (
+              <div className="device-register-notice__id-row">
+                <span>Mã định danh (Node ID) hệ thống cấp:</span>
+                <code className="device-generated-node-id" data-testid="generated-node-id">
+                  {createdBanner.nodeId}
+                </code>
+                <button
+                  type="button"
+                  className="device-copy-btn"
+                  onClick={() => handleCopyGeneratedId(createdBanner.nodeId)}
+                  data-testid="copy-generated-node-id"
+                >
+                  {copiedGeneratedId ? 'Đã sao chép ✓' : 'Sao chép Node ID'}
+                </button>
+              </div>
+            )}
+            <p className="device-register-notice__text">{createdBanner.notice}</p>
+          </div>
         )}
 
         <section className="device-summary-grid">
@@ -320,7 +393,9 @@ function DevicesPage() {
               <DeviceTable
                 devices={filteredDevices}
                 selectedDeviceId={selectedDeviceId}
-                onSelectDevice={(device) => setSelectedDeviceId(device.id)}
+                onSelectDevice={(deviceOrId) =>
+                  setSelectedDeviceId(typeof deviceOrId === 'string' ? deviceOrId : deviceOrId?.id ?? null)
+                }
                 getZoneName={getZoneName}
               />
             )}
@@ -329,7 +404,8 @@ function DevicesPage() {
           <aside className="devices-side-panel">
             <DeviceDetailPanel
               device={selectedDevice}
-              getZoneName={getZoneName}
+              zoneName={selectedDevice ? getZoneName(selectedDevice) : ''}
+              farmName={selectedFarm?.name || ''}
               onClose={() => setSelectedDeviceId(null)}
             />
             {selectedDevice && (
@@ -339,12 +415,12 @@ function DevicesPage() {
                   className="farm-button"
                   onClick={() => {
                     setActionError('')
+                    setFormError('')
                     setEditingDevice(selectedDevice)
                     setDevForm({
-                      node_id: selectedDevice.nodeId || selectedDevice.id,
                       name: selectedDevice.name || '',
                       zone_id: selectedDevice.zoneId && /^[0-9a-f]{8}-/i.test(selectedDevice.zoneId) ? selectedDevice.zoneId : '',
-                      device_type: selectedDevice.type || 'CONTROLLER',
+                      device_type: selectedDevice.type || DEFAULT_REGISTER_TYPE,
                     })
                     setCreateOpen(true)
                   }}
@@ -379,21 +455,33 @@ function DevicesPage() {
             >
               <h3>{editingDevice ? 'Chỉnh sửa thiết bị' : 'Thêm thiết bị cho nhà yến'}</h3>
               {!editingDevice && (
-                <label>
-                  Node ID *
-                  <input
-                    value={devForm.node_id}
-                    onChange={(e) => setDevForm((c) => ({ ...c, node_id: e.target.value }))}
-                    placeholder="VD: SWC-NODE-004"
-                  />
-                </label>
+                <>
+                  <label>
+                    Nhà yến
+                    <input value={selectedFarm ? formatFarmOptionLabel(selectedFarm) : ''} disabled />
+                  </label>
+                  <label>
+                    Loại thiết bị *
+                    <select
+                      value={devForm.device_type}
+                      onChange={(e) => setDevForm((c) => ({ ...c, device_type: e.target.value }))}
+                      data-testid="owner-register-type"
+                    >
+                      {REGISTERABLE_DEVICE_TYPES.map((t) => (
+                        <option key={t.value} value={t.value}>{t.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <small className="device-register-help">{registrationTypeMeta(devForm.device_type).help}</small>
+                </>
               )}
               <label>
-                Tên thiết bị
+                Tên thiết bị{editingDevice ? '' : ' *'}
                 <input
                   value={devForm.name}
                   onChange={(e) => setDevForm((c) => ({ ...c, name: e.target.value }))}
-                  placeholder="Tên thiết bị"
+                  placeholder="VD: ESP32 Vật lý DHT22 (Tầng 2)"
+                  data-testid="owner-register-name"
                 />
               </label>
               {effectiveZones.length > 0 && (
@@ -402,6 +490,7 @@ function DevicesPage() {
                   <select
                     value={devForm.zone_id}
                     onChange={(e) => setDevForm((c) => ({ ...c, zone_id: e.target.value }))}
+                    data-testid="owner-register-zone"
                   >
                     <option value="">-- Chưa gán khu vực --</option>
                     {effectiveZones.map((z) => (
@@ -410,9 +499,12 @@ function DevicesPage() {
                   </select>
                 </label>
               )}
+              {formError && <p className="device-register-error" data-testid="owner-register-error">{formError}</p>}
               <div className="admin-farm-modal__actions">
                 <button type="button" className="admin-farm-modal__cancel" onClick={() => setCreateOpen(false)}>Hủy</button>
-                <button type="submit" className="admin-farm-modal__save" disabled={submitting}>{submitting ? 'Đang lưu...' : 'Thêm thiết bị'}</button>
+                <button type="submit" className="admin-farm-modal__save" disabled={submitting}>
+                  {submitting ? 'Đang lưu...' : editingDevice ? 'Lưu thay đổi' : 'Thêm thiết bị'}
+                </button>
               </div>
             </form>
           </div>

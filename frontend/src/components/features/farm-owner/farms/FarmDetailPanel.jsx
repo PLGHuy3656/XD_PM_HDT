@@ -1,4 +1,4 @@
-function FarmDetailPanel({ farm }) {
+function FarmDetailPanel({ farm, zoneTelemetryById = {}, farmDevices = [] }) {
   if (!farm) {
     return (
       <section className="farm-detail farm-detail--empty">
@@ -149,46 +149,79 @@ function FarmDetailPanel({ farm }) {
       </div>
 
       <div className="farm-zone-list">
-        {farm.zones.map((zone) => (
-          <article
-            className="farm-zone"
-            key={zone.id}
-          >
-            <div className="farm-zone__identity">
-              <span className="farm-zone__icon">Z</span>
+        {farm.zones.map((zone) => {
+          const zId = String(zone.id)
+          const zEntry = zoneTelemetryById?.[zId] || null
+          const zTel = zEntry?.telemetry || null
+          const zoneDeviceCount =
+            farmDevices.length > 0
+              ? farmDevices.filter((d) => String(d.zoneId) === zId).length
+              : zone.devices
+          const tempDisplay =
+            zTel?.temperature != null
+              ? `${zTel.temperature.toFixed(1)}°C`
+              : zone.temperature != null
+                ? `${zone.temperature}°C`
+                : '--°C'
+          const humDisplay =
+            zTel?.humidity != null
+              ? `${Math.round(zTel.humidity)}%`
+              : zone.humidity != null
+                ? `${zone.humidity}%`
+                : '--%'
+          const subtitle = zEntry?.nodeId
+            ? `${zEntry.nodeId} · ${zEntry.sourceLabel}`
+            : zone.floor || 'Chưa gán cảm biến'
+          const statusLabel = zEntry
+            ? zEntry.isLive
+              ? 'Trực tiếp'
+              : zEntry.isStale
+                ? 'Dữ liệu cũ'
+                : 'Chưa có dữ liệu'
+            : zone.status || 'Chưa có dữ liệu'
+          const isGood = statusLabel === 'Trực tiếp' || statusLabel === 'Ổn định'
 
-              <div>
-                <h4>{zone.name}</h4>
-                <p>{zone.floor}</p>
-              </div>
-            </div>
-
-            <div className="farm-zone__metric">
-              <span>Nhiệt độ</span>
-              <strong>{zone.temperature}°C</strong>
-            </div>
-
-            <div className="farm-zone__metric">
-              <span>Độ ẩm</span>
-              <strong>{zone.humidity}%</strong>
-            </div>
-
-            <div className="farm-zone__metric">
-              <span>Thiết bị</span>
-              <strong>{zone.devices}</strong>
-            </div>
-
-            <span
-              className={`farm-zone__status ${
-                zone.status === 'Ổn định'
-                  ? 'farm-zone__status--good'
-                  : 'farm-zone__status--warning'
-              }`}
+          return (
+            <article
+              className="farm-zone"
+              key={zone.id}
             >
-              {zone.status}
-            </span>
-          </article>
-        ))}
+              <div className="farm-zone__identity">
+                <span className="farm-zone__icon">Z</span>
+
+                <div>
+                  <h4>{zone.name}</h4>
+                  <p>{subtitle}</p>
+                </div>
+              </div>
+
+              <div className="farm-zone__metric">
+                <span>Nhiệt độ</span>
+                <strong>{tempDisplay}</strong>
+              </div>
+
+              <div className="farm-zone__metric">
+                <span>Độ ẩm</span>
+                <strong>{humDisplay}</strong>
+              </div>
+
+              <div className="farm-zone__metric">
+                <span>Thiết bị</span>
+                <strong>{zoneDeviceCount != null ? zoneDeviceCount : '--'}</strong>
+              </div>
+
+              <span
+                className={`farm-zone__status ${
+                  isGood
+                    ? 'farm-zone__status--good'
+                    : 'farm-zone__status--warning'
+                }`}
+              >
+                {statusLabel}
+              </span>
+            </article>
+          )
+        })}
       </div>
     </section>
   )
