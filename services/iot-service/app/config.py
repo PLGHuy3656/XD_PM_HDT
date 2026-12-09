@@ -58,6 +58,23 @@ class Settings(BaseSettings):
 
     # Device Presence Configuration
     device_stale_timeout_seconds: int = 90
+    presence_stale_sweep_interval_seconds: float = Field(
+        default=15.0,
+        gt=0,
+        le=300,
+        validation_alias=AliasChoices(
+            "presence_stale_sweep_interval_seconds",
+            "PRESENCE_STALE_SWEEP_INTERVAL_SECONDS",
+        ),
+    )
+    presence_stale_sweeper_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "presence_stale_sweeper_enabled",
+            "PRESENCE_STALE_SWEEP_ENABLED",
+            "PRESENCE_STALE_SWEEPER_ENABLED",
+        ),
+    )
 
     # Authoritative Management Service Internal Metadata Lookup (INT01)
     management_service_url: str = Field(

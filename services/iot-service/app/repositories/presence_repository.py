@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import threading
 from typing import Any, Protocol
 
 from app.config import settings
@@ -30,18 +31,37 @@ class InMemoryDevicePresenceRepository:
 
     def __init__(self):
         self._devices: dict[str, DevicePresence] = {}
+        self._lock = threading.RLock()
 
     def get(self, device_id: str) -> DevicePresence | None:
-        return self._devices.get(device_id)
+        with self._lock:
+            return self._devices.get(device_id)
 
     def save(self, presence: DevicePresence) -> None:
-        self._devices[presence.device_id] = presence
+        with self._lock:
+            self._devices[presence.device_id] = presence
+
+    def transition_to_stale_if_unchanged(
+        self, device_id: str, expected_ref_time: datetime
+    ) -> DevicePresence | None:
+        with self._lock:
+            current = self._devices.get(device_id)
+            if current is None or current.status != "ONLINE":
+                return None
+            ref_time = current.last_heartbeat_at or current.last_seen
+            if _ensure_utc(ref_time) != _ensure_utc(expected_ref_time):
+                return None
+            stale = current.model_copy(update={"status": "STALE"})
+            self._devices[device_id] = stale
+            return stale
 
     def list_all(self) -> list[DevicePresence]:
-        return list(self._devices.values())
+        with self._lock:
+            return list(self._devices.values())
 
     def clear(self) -> None:
-        self._devices.clear()
+        with self._lock:
+            self._devices.clear()
 
 
 def _ensure_utc(value: datetime | None) -> datetime | None:
@@ -131,6 +151,33 @@ class PostgreSQLDevicePresenceRepository:
                     ),
                 )
             conn.commit()
+
+    def transition_to_stale_if_unchanged(
+        self, device_id: str, expected_ref_time: datetime
+    ) -> DevicePresence | None:
+        """Atomically transitions an ONLINE device to STALE only if no newer heartbeat/status arrived."""
+        from psycopg.rows import dict_row
+        from app.database import get_connection
+
+        expected_utc = _ensure_utc(expected_ref_time)
+        with get_connection(self._database_url) as conn:
+            with conn.cursor(row_factory=dict_row) as cur:
+                cur.execute(
+                    """
+                    UPDATE iot_device_presence
+                    SET status = 'STALE', updated_at = NOW()
+                    WHERE device_id = %s
+                      AND status = 'ONLINE'
+                      AND COALESCE(last_heartbeat_at, last_seen) = %s
+                    RETURNING
+                        device_id, status, last_seen, last_heartbeat_at,
+                        last_status_at, uptime_seconds, ip_address, free_heap, mock_mode
+                    """,
+                    (device_id, expected_utc),
+                )
+                row = cur.fetchone()
+            conn.commit()
+        return self._row_to_domain(row) if row is not None else None
 
     def list_all(self) -> list[DevicePresence]:
         from psycopg.rows import dict_row

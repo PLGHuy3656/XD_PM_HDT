@@ -1,4 +1,5 @@
 import logging
+import threading
 from datetime import datetime, timezone
 
 from app.config import settings
@@ -39,6 +40,7 @@ class DevicePresenceService:
         self.condition_evaluator: IoTConditionEvaluator = (
             condition_evaluator or default_condition_evaluator
         )
+        self._transition_lock = threading.RLock()
 
     def _emit_presence_updated(
         self, presence: DevicePresence, timestamp: datetime
@@ -68,30 +70,31 @@ class DevicePresenceService:
     ) -> DevicePresence:
         """Marks device ONLINE when explicit online status is received."""
         now = timestamp or datetime.now(timezone.utc)
-        existing = self.repository.get(device_id)
+        with self._transition_lock:
+            existing = self.repository.get(device_id)
 
-        if existing:
-            updated = existing.model_copy(
-                update={
-                    "status": "ONLINE",
-                    "last_status_at": now,
-                    "last_seen": now,
-                }
-            )
-        else:
-            updated = DevicePresence(
-                device_id=device_id,
-                status="ONLINE",
-                last_status_at=now,
-                last_seen=now,
-            )
+            if existing:
+                updated = existing.model_copy(
+                    update={
+                        "status": "ONLINE",
+                        "last_status_at": now,
+                        "last_seen": now,
+                    }
+                )
+            else:
+                updated = DevicePresence(
+                    device_id=device_id,
+                    status="ONLINE",
+                    last_status_at=now,
+                    last_seen=now,
+                )
 
-        self.repository.save(updated)
-        logger.info("[PRESENCE] Device '%s' marked ONLINE via status", device_id)
-        try:
-            self.condition_evaluator.evaluate_presence_transition(device_id, "ONLINE", now)
-        except Exception as exc:
-            logger.warning("[PRESENCE DOMAIN EVENT WARNING] %s", exc)
+            self.repository.save(updated)
+            logger.info("[PRESENCE] Device '%s' marked ONLINE via status", device_id)
+            try:
+                self.condition_evaluator.evaluate_presence_transition(device_id, "ONLINE", now)
+            except Exception as exc:
+                logger.warning("[PRESENCE DOMAIN EVENT WARNING] %s", exc)
         self._emit_presence_updated(updated, now)
         return updated
 
@@ -100,30 +103,31 @@ class DevicePresenceService:
     ) -> DevicePresence:
         """Marks device OFFLINE when explicit status or MQTT LWT is received."""
         now = timestamp or datetime.now(timezone.utc)
-        existing = self.repository.get(device_id)
+        with self._transition_lock:
+            existing = self.repository.get(device_id)
 
-        if existing:
-            updated = existing.model_copy(
-                update={
-                    "status": "OFFLINE",
-                    "last_status_at": now,
-                    "last_seen": now,
-                }
-            )
-        else:
-            updated = DevicePresence(
-                device_id=device_id,
-                status="OFFLINE",
-                last_status_at=now,
-                last_seen=now,
-            )
+            if existing:
+                updated = existing.model_copy(
+                    update={
+                        "status": "OFFLINE",
+                        "last_status_at": now,
+                        "last_seen": now,
+                    }
+                )
+            else:
+                updated = DevicePresence(
+                    device_id=device_id,
+                    status="OFFLINE",
+                    last_status_at=now,
+                    last_seen=now,
+                )
 
-        self.repository.save(updated)
-        logger.info("[PRESENCE] Device '%s' marked OFFLINE via status/LWT", device_id)
-        try:
-            self.condition_evaluator.evaluate_presence_transition(device_id, "OFFLINE", now)
-        except Exception as exc:
-            logger.warning("[PRESENCE DOMAIN EVENT WARNING] %s", exc)
+            self.repository.save(updated)
+            logger.info("[PRESENCE] Device '%s' marked OFFLINE via status/LWT", device_id)
+            try:
+                self.condition_evaluator.evaluate_presence_transition(device_id, "OFFLINE", now)
+            except Exception as exc:
+                logger.warning("[PRESENCE DOMAIN EVENT WARNING] %s", exc)
         self._emit_presence_updated(updated, now)
         return updated
 
@@ -135,47 +139,48 @@ class DevicePresenceService:
     ) -> DevicePresence:
         """Records a valid heartbeat, marking device ONLINE and updating runtime stats."""
         now = timestamp or datetime.now(timezone.utc)
-        existing = self.repository.get(device_id)
+        with self._transition_lock:
+            existing = self.repository.get(device_id)
 
-        # Ignore out-of-order / stale heartbeats older than the latest recorded event
-        if existing and existing.last_seen and now < existing.last_seen:
-            logger.warning(
-                "[PRESENCE] Ignoring stale/out-of-order heartbeat for '%s' (%s < %s)",
+            # Ignore out-of-order / stale heartbeats older than the latest recorded event
+            if existing and existing.last_seen and now < existing.last_seen:
+                logger.warning(
+                    "[PRESENCE] Ignoring stale/out-of-order heartbeat for '%s' (%s < %s)",
+                    device_id,
+                    now.isoformat(),
+                    existing.last_seen.isoformat(),
+                )
+                return existing
+
+            updates = {
+                "status": "ONLINE",
+                "uptime": heartbeat.uptime,
+                "ip": heartbeat.ip,
+                "free_heap": heartbeat.freeHeap,
+                "mock_mode": heartbeat.mockMode,
+                "last_heartbeat_at": now,
+                "last_seen": now,
+            }
+
+            if existing:
+                updated = existing.model_copy(update=updates)
+            else:
+                updated = DevicePresence(
+                    device_id=device_id,
+                    **updates,
+                )
+
+            self.repository.save(updated)
+            logger.info(
+                "[PRESENCE] Device '%s' heartbeat recorded (uptime=%ds, ip=%s) -> ONLINE",
                 device_id,
-                now.isoformat(),
-                existing.last_seen.isoformat(),
+                heartbeat.uptime,
+                heartbeat.ip,
             )
-            return existing
-
-        updates = {
-            "status": "ONLINE",
-            "uptime": heartbeat.uptime,
-            "ip": heartbeat.ip,
-            "free_heap": heartbeat.freeHeap,
-            "mock_mode": heartbeat.mockMode,
-            "last_heartbeat_at": now,
-            "last_seen": now,
-        }
-
-        if existing:
-            updated = existing.model_copy(update=updates)
-        else:
-            updated = DevicePresence(
-                device_id=device_id,
-                **updates,
-            )
-
-        self.repository.save(updated)
-        logger.info(
-            "[PRESENCE] Device '%s' heartbeat recorded (uptime=%ds, ip=%s) -> ONLINE",
-            device_id,
-            heartbeat.uptime,
-            heartbeat.ip,
-        )
-        try:
-            self.condition_evaluator.evaluate_presence_transition(device_id, "ONLINE", now)
-        except Exception as exc:
-            logger.warning("[PRESENCE DOMAIN EVENT WARNING] %s", exc)
+            try:
+                self.condition_evaluator.evaluate_presence_transition(device_id, "ONLINE", now)
+            except Exception as exc:
+                logger.warning("[PRESENCE DOMAIN EVENT WARNING] %s", exc)
         self._emit_presence_updated(updated, now)
         return updated
 
@@ -186,8 +191,8 @@ class DevicePresenceService:
     ) -> list[DevicePresence]:
         """Evaluates devices currently ONLINE. If the elapsed time since last heartbeat
 
-        exceeds timeout, marks the device as STALE.
-        Explicit OFFLINE devices remain strictly OFFLINE.
+        exceeds timeout, marks the device as STALE atomically without overwriting newer
+        ONLINE heartbeats or explicit OFFLINE transitions.
         """
         current_time = now or datetime.now(timezone.utc)
         timeout = (
@@ -197,15 +202,32 @@ class DevicePresenceService:
         )
 
         stale_devices: list[DevicePresence] = []
-        for presence in self.repository.list_all():
+        candidates = self.repository.list_all()
+        for presence in candidates:
             # Only ONLINE devices transition to STALE
             if presence.status != "ONLINE":
                 continue
 
             ref_time = presence.last_heartbeat_at or presence.last_seen
-            if ref_time and (current_time - ref_time).total_seconds() > timeout:
-                stale_presence = presence.model_copy(update={"status": "STALE"})
-                self.repository.save(stale_presence)
+            if not ref_time or (current_time - ref_time).total_seconds() <= timeout:
+                continue
+
+            with self._transition_lock:
+                transition_fn = getattr(self.repository, "transition_to_stale_if_unchanged", None)
+                if callable(transition_fn):
+                    stale_presence = transition_fn(presence.device_id, ref_time)
+                    if stale_presence is None:
+                        continue
+                else:
+                    latest = self.repository.get(presence.device_id)
+                    if latest is None or latest.status != "ONLINE":
+                        continue
+                    latest_ref = latest.last_heartbeat_at or latest.last_seen
+                    if latest_ref != ref_time:
+                        continue
+                    stale_presence = latest.model_copy(update={"status": "STALE"})
+                    self.repository.save(stale_presence)
+
                 stale_devices.append(stale_presence)
                 logger.warning(
                     "[PRESENCE] Device '%s' transitioned to STALE (no heartbeat for >%ds)",
@@ -213,10 +235,12 @@ class DevicePresenceService:
                     timeout,
                 )
                 try:
-                    self.condition_evaluator.evaluate_presence_transition(presence.device_id, "STALE", current_time)
+                    self.condition_evaluator.evaluate_presence_transition(
+                        presence.device_id, "STALE", current_time
+                    )
                 except Exception as exc:
                     logger.warning("[PRESENCE DOMAIN EVENT WARNING] %s", exc)
-                self._emit_presence_updated(stale_presence, current_time)
+            self._emit_presence_updated(stale_presence, current_time)
 
         return stale_devices
 
