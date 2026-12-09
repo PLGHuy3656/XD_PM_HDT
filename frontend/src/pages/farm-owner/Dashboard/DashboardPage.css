@@ -996,3 +996,14 @@
     display: none;
   }
 }
+
+.dashboard-environment-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border: 1px solid #ece6dc;
+  border-radius: 16px;
+  background: #fffdf9;
+  color: #172b46;
+}

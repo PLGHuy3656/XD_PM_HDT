@@ -55,6 +55,7 @@ export function AuthProvider({ children }) {
   }, [token])
 
   const logout = useCallback(async () => {
+    let serverRevoked = true
     try {
       if (!USE_MOCK) {
         // INT03-R2: Unregister FCM token BEFORE revoking JWT so the previous user
@@ -63,7 +64,7 @@ export function AuthProvider({ children }) {
         await authApi.logout()
       }
     } catch {
-      // Best-effort server revocation
+      serverRevoked = false
     }
     setUser(null)
     setTokenState(null)
@@ -72,6 +73,9 @@ export function AuthProvider({ children }) {
     localStorage.removeItem(STORAGE_KEY_USER)
     localStorage.removeItem(STORAGE_KEY_LEGACY_USER)
     localStorage.removeItem(STORAGE_KEY_TOKEN)
+    if (!serverRevoked) {
+      setAuthError('Đã đăng xuất cục bộ, nhưng chưa xác nhận thu hồi phiên trên máy chủ.')
+    }
   }, [])
 
   // Listen for 401 Unauthorized from API Client

@@ -21,7 +21,9 @@ import { useFarms } from '../../../features/farms/hooks/useFarms'
 import { formatFarmOptionLabel } from '../../../features/farms/adapters/farmAdapter.js'
 import { useDevices } from '../../../features/devices/hooks/useDevices'
 import { useAlerts } from '../../../features/alerts/hooks/useAlerts'
-import { useTelemetry } from '../../../features/telemetry/hooks/useTelemetry'
+import { useZoneTelemetry } from '../../../features/telemetry/hooks/useZoneTelemetry'
+import { extractMetricHistoryValues } from '../../../features/telemetry/zoneTelemetryUtils.js'
+import { metricSource, sourceLabel } from '../../../features/telemetry/provenance.js'
 import { useCameras } from '../../../features/cameras/hooks/useCameras'
 import { USE_MOCK } from '../../../api/config.js'
 
@@ -177,25 +179,39 @@ function LiveCamera({ cameras = [] }) {
   )
 }
 
-function EnvironmentPanel({ telemetry }) {
+function EnvironmentPanel({ telemetry, zoneEntry = null, onSelectZoneDevice = null }) {
   const [selectedMetric, setSelectedMetric] = useState('temperature')
   const [hoveredPoint, setHoveredPoint] = useState(null)
 
   if (!USE_MOCK && !telemetry) {
     return (
       <div style={{ padding: '1.25rem', color: '#64748b', fontSize: '0.9rem' }}>
-        Chưa có dữ liệu telemetry từ cảm biến IoT cho nhà yến này.
+        {zoneEntry?.status === 'no_sensor'
+          ? `Khu vực "${zoneEntry.zoneName}" chưa có cảm biến môi trường được gán.`
+          : 'Chưa có dữ liệu telemetry từ cảm biến IoT cho khu vực này.'}
       </div>
     )
   }
 
-  const effectiveMetrics = { ...defaultMetrics }
+  const effectiveMetrics = {}
+  for (const [k, base] of Object.entries(defaultMetrics)) {
+    effectiveMetrics[k] = USE_MOCK
+      ? { ...base }
+      : {
+          ...base,
+          value: null,
+          displayValue: k === 'temperature' ? '--°C' : k === 'humidity' ? '--%' : k === 'co2' ? '-- ppm' : '-- lux',
+          values: [],
+        }
+  }
+  const zHistory = zoneEntry?.history || []
   if (telemetry) {
     if (telemetry.temperature != null) {
       effectiveMetrics.temperature = {
         ...effectiveMetrics.temperature,
         value: telemetry.temperature,
         displayValue: `${telemetry.temperature.toFixed(1)}°C`,
+        values: extractMetricHistoryValues(zHistory, 'temperature'),
       }
     }
     if (telemetry.humidity != null) {
@@ -203,6 +219,7 @@ function EnvironmentPanel({ telemetry }) {
         ...effectiveMetrics.humidity,
         value: telemetry.humidity,
         displayValue: `${Math.round(telemetry.humidity)}%`,
+        values: extractMetricHistoryValues(zHistory, 'humidity'),
       }
     }
     if (telemetry.co2 != null) {
@@ -210,6 +227,7 @@ function EnvironmentPanel({ telemetry }) {
         ...effectiveMetrics.co2,
         value: telemetry.co2,
         displayValue: `${Math.round(telemetry.co2)} ppm`,
+        values: extractMetricHistoryValues(zHistory, 'co2'),
       }
     }
     if (telemetry.light != null) {
@@ -217,11 +235,13 @@ function EnvironmentPanel({ telemetry }) {
         ...effectiveMetrics.light,
         value: telemetry.light,
         displayValue: `${Math.round(telemetry.light)} lux`,
+        values: extractMetricHistoryValues(zHistory, 'light'),
       }
     }
   }
 
   const metric = effectiveMetrics[selectedMetric]
+  const activeMetricSrc = telemetry ? metricSource(telemetry, selectedMetric) : 'UNAVAILABLE'
   const width = 460
   const height = 110
   const paddingX = 14
@@ -247,16 +267,68 @@ function EnvironmentPanel({ telemetry }) {
     ((metric.safeMin - metric.min) / (metric.max - metric.min || 1)) * 100
   const safeMaxPercent =
     ((metric.safeMax - metric.min) / (metric.max - metric.min || 1)) * 100
-  const currentPercent = Math.min(
-    100,
-    Math.max(
-      0,
-      ((metric.value - metric.min) / (metric.max - metric.min || 1)) * 100,
-    ),
-  )
+  const currentPercent =
+    metric.value == null
+      ? 0
+      : Math.min(
+          100,
+          Math.max(
+            0,
+            ((metric.value - metric.min) / (metric.max - metric.min || 1)) * 100,
+          ),
+        )
+
+  const badgeStatus =
+    metric.value == null
+      ? 'warning'
+      : metric.value < metric.safeMin || metric.value > metric.safeMax
+        ? 'warning'
+        : 'normal'
+  const badgeText =
+    metric.value == null
+      ? 'Không có cảm biến'
+      : metric.value < metric.safeMin || metric.value > metric.safeMax
+        ? 'Ngoài ngưỡng'
+        : 'Trong ngưỡng'
 
   return (
-    <div className="environment-card">
+    <div className="dashboard-environment-card" data-testid="dashboard-zone-environment">
+      {zoneEntry && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.5rem',
+            flexWrap: 'wrap',
+            marginBottom: '0.75rem',
+            fontSize: '0.82rem',
+            color: '#475569',
+          }}
+        >
+          <span>
+            <strong>{zoneEntry.nodeId || 'Chưa có thiết bị'}</strong>
+            {' · '}
+            {zoneEntry.sourceLabel}
+            {' · '}
+            {zoneEntry.isLive
+              ? 'Trực tiếp'
+              : zoneEntry.isStale
+                ? `Dữ liệu cũ (${zoneEntry.lastUpdatedText})`
+                : 'Chưa có dữ liệu'}
+          </span>
+          {zoneEntry.hasMultipleDevices && onSelectZoneDevice && (
+            <EnvironmentSelect
+              value={zoneEntry.nodeId || ''}
+              onChange={(nextNodeId) => onSelectZoneDevice(zoneEntry.zoneId, nextNodeId)}
+              options={zoneEntry.devices.map((d) => ({
+                value: d.nodeId,
+                label: `${d.nodeId} (${d.sourceLabel})`,
+              }))}
+            />
+          )}
+        </div>
+      )}
       <div className="environment-tab-list">
         {Object.entries(effectiveMetrics).map(([key, item]) => (
           <button
@@ -280,10 +352,12 @@ function EnvironmentPanel({ telemetry }) {
 
       <div className="environment-summary">
         <div>
-          <span>Hiện tại</span>
+          <span>
+            Hiện tại · {sourceLabel(activeMetricSrc)}
+          </span>
           <strong>{metric.displayValue}</strong>
         </div>
-        <StatusBadge status="normal">Trong ngưỡng</StatusBadge>
+        <StatusBadge status={badgeStatus}>{badgeText}</StatusBadge>
       </div>
 
       <div className="environment-range">
@@ -379,15 +453,35 @@ function EnvironmentPanel({ telemetry }) {
   )
 }
 
-function OperationsOverview({ telemetry, devices = [], alerts = [], alertsError = null }) {
+function OperationsOverview({
+  zoneList = [],
+  byZoneId = {},
+  selectedZoneId = 'ALL',
+  onSelectZone = () => {},
+  onSelectZoneDevice = () => {},
+  zones = [],
+  devices = [],
+  alerts = [],
+  alertsError = null,
+}) {
   const navigate = useNavigate()
+
+  const zoneOptions = [
+    { value: 'ALL', label: 'Tất cả khu vực' },
+    ...zones.map((z) => ({ value: String(z.id), label: z.name })),
+  ]
+  const activeZoneEntry =
+    selectedZoneId !== 'ALL' ? byZoneId[String(selectedZoneId)] || null : null
 
   const quickDevices =
     devices.length > 0
       ? devices.slice(0, 4).map((d) => ({
           id: d.id,
           name: d.name,
-          zone: d.zoneId || 'Tầng 1',
+          zone:
+            d.zoneName ||
+            zones.find((z) => String(z.id) === String(d.zoneId))?.name ||
+            'Chưa gán',
           state: d.status === 'ONLINE' ? 'Đang chạy' : 'Tắt',
           status: d.status === 'ONLINE' ? 'normal' : 'danger',
           value: d.firmware,
@@ -400,13 +494,102 @@ function OperationsOverview({ telemetry, devices = [], alerts = [], alertsError 
   return (
     <div className="operations-grid">
       <section className="operations-environment">
-        <div className="operations-section-title">
+        <div className="operations-section-title" style={{ gap: '0.75rem', flexWrap: 'wrap' }}>
           <div>
             <h3>Môi trường</h3>
-            <p>Chỉ số hiện tại và ngưỡng vận hành</p>
+            <p>Chỉ số tách biệt theo từng khu vực và thiết bị</p>
           </div>
+          {zones.length > 0 && (
+            <EnvironmentSelect
+              value={selectedZoneId}
+              onChange={onSelectZone}
+              options={zoneOptions}
+            />
+          )}
         </div>
-        <EnvironmentPanel telemetry={telemetry} />
+        {selectedZoneId === 'ALL' && !USE_MOCK ? (
+          zoneList.length === 0 ? (
+            <div style={{ padding: '1.25rem', color: '#64748b', fontSize: '0.9rem' }}>
+              Chưa có khu vực nào được cấu hình cho nhà yến này.
+            </div>
+          ) : (
+            <div
+              data-testid="dashboard-all-zones-summary"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                gap: '0.75rem',
+              }}
+            >
+              {zoneList.map((z) => {
+                const t = z.telemetry
+                const tempStr = t?.temperature != null ? `${t.temperature.toFixed(1)}°C` : '--°C'
+                const humStr = t?.humidity != null ? `${Math.round(t.humidity)}%` : '--%'
+                const co2Str = t?.co2 != null ? `${Math.round(t.co2)} ppm` : '--'
+                const luxStr = t?.light != null ? `${Math.round(t.light)} lux` : '--'
+                return (
+                  <button
+                    key={z.zoneId}
+                    type="button"
+                    data-testid={`dashboard-zone-card-${z.zoneId}`}
+                    onClick={() => onSelectZone(z.zoneId)}
+                    style={{
+                      textAlign: 'left',
+                      padding: '0.9rem 1rem',
+                      borderRadius: '12px',
+                      border: '1px solid #e2dbcf',
+                      background: '#fffdf9',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.45rem',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                      <strong style={{ color: '#172b46', fontSize: '0.95rem' }}>{z.zoneName}</strong>
+                      <StatusBadge status={z.isLive ? 'normal' : 'warning'}>
+                        {z.isLive ? z.sourceLabel : z.isStale ? 'Dữ liệu cũ' : 'Chưa có dữ liệu'}
+                      </StatusBadge>
+                    </div>
+                    <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                      {z.nodeId ? (
+                        <>
+                          <code>{z.nodeId}</code>
+                          {z.hasMultipleDevices ? ` (+${z.devices.length - 1} thiết bị)` : ''}
+                          {' · '}
+                          {z.isLive ? 'Trực tiếp' : z.isStale ? z.lastUpdatedText : 'Ngoại tuyến'}
+                        </>
+                      ) : (
+                        'Chưa gán cảm biến môi trường'
+                      )}
+                    </div>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 1fr',
+                        gap: '0.35rem 0.75rem',
+                        marginTop: '0.2rem',
+                        fontSize: '0.84rem',
+                        color: '#1e293b',
+                      }}
+                    >
+                      <span>Nhiệt độ: <strong>{tempStr}</strong></span>
+                      <span>Độ ẩm: <strong>{humStr}</strong></span>
+                      <span>CO₂: <strong>{co2Str}</strong></span>
+                      <span>Ánh sáng: <strong>{luxStr}</strong></span>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          )
+        ) : (
+          <EnvironmentPanel
+            telemetry={activeZoneEntry?.telemetry || null}
+            zoneEntry={activeZoneEntry}
+            onSelectZoneDevice={onSelectZoneDevice}
+          />
+        )}
       </section>
 
       <section className="operations-devices">
@@ -473,16 +656,30 @@ function DashboardPage() {
     selectedFarm,
     selectedFarmId,
     setSelectedFarmId,
+    zones,
     loading: farmsLoading,
   } = useFarms()
 
+  const [selectedZoneId, setSelectedZoneId] = useState('ALL')
+  const [selectedDeviceByZone, setSelectedDeviceByZone] = useState({})
+
   const { devices } = useDevices(selectedFarmId, { requireFarmId: true })
   const { alerts, error: alertsError } = useAlerts(selectedFarmId)
-  const { telemetry } = useTelemetry(selectedFarmId)
+  const { byZoneId, zoneList, hasAnyData } = useZoneTelemetry(
+    selectedFarmId,
+    zones,
+    devices,
+    { includeHistory: true, historyLimit: 16, selectedDeviceByZone },
+  )
   const { cameras } = useCameras(selectedFarmId, null, { requireFarmId: true })
 
+  const activeZoneSelection =
+    selectedZoneId === 'ALL' || zones.some((z) => String(z.id) === String(selectedZoneId))
+      ? selectedZoneId
+      : 'ALL'
+
   const ownerName = user?.fullName || user?.name || 'Farm Owner'
-  const hasLiveSignal = Boolean(telemetry) || devices.some((d) => d.status === 'ONLINE')
+  const hasLiveSignal = hasAnyData || devices.some((d) => d.status === 'ONLINE')
 
   return (
     <AppLayout>
@@ -523,7 +720,11 @@ function DashboardPage() {
               <div style={{ marginTop: '0.25rem' }}>
                 <EnvironmentSelect
                   value={selectedFarmId || ''}
-                  onChange={setSelectedFarmId}
+                  onChange={(nextFarmId) => {
+                    setSelectedFarmId(nextFarmId)
+                    setSelectedZoneId('ALL')
+                    setSelectedDeviceByZone({})
+                  }}
                   options={farms.map((f) => ({
                     value: f.id,
                     label: formatFarmOptionLabel(f),
@@ -553,7 +754,14 @@ function DashboardPage() {
           className="operations-card"
         >
           <OperationsOverview
-            telemetry={telemetry}
+            zoneList={zoneList}
+            byZoneId={byZoneId}
+            selectedZoneId={activeZoneSelection}
+            onSelectZone={setSelectedZoneId}
+            onSelectZoneDevice={(zId, nodeId) =>
+              setSelectedDeviceByZone((prev) => ({ ...prev, [zId]: nodeId }))
+            }
+            zones={zones}
             devices={devices}
             alerts={alerts}
             alertsError={alertsError}

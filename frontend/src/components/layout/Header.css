@@ -258,6 +258,37 @@
   opacity: 0.55;
 }
 
+.header-zone-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border-right: 1px solid rgba(16, 45, 70, 0.065);
+  flex-shrink: 0;
+}
+
+.header-zone-select {
+  height: 26px;
+  max-width: 112px;
+  padding: 0 6px;
+  border: 1px solid rgba(16, 45, 70, 0.14);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--color-text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+
+.header-zone-select:focus {
+  border-color: var(--color-gold-600);
+}
+
+.header-zone-select--device {
+  max-width: 132px;
+}
+
 .header-actions {
   display: flex;
   flex: 0 0 auto;

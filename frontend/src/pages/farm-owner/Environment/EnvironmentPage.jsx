@@ -22,8 +22,10 @@ import {
 } from '../../../components/features/farm-owner/environment/environmentMockData'
 
 import { useFarms } from '../../../features/farms/hooks/useFarms'
-import { useTelemetry } from '../../../features/telemetry/hooks/useTelemetry'
-import { SERVICE_STATE } from '../../../api/serviceStatus.js'
+import { useDevices } from '../../../features/devices/hooks/useDevices'
+import { useZoneTelemetry } from '../../../features/telemetry/hooks/useZoneTelemetry'
+import { extractMetricHistoryValues } from '../../../features/telemetry/zoneTelemetryUtils.js'
+import { metricSource, sourceLabel } from '../../../features/telemetry/provenance.js'
 import { USE_MOCK } from '../../../api/config.js'
 
 function PlusIcon() {
@@ -51,77 +53,8 @@ function EnvironmentPage() {
     error: farmsError,
   } = useFarms()
 
-  const {
-    telemetry,
-    hasData,
-    error: telemetryError,
-    serviceState: iotState,
-    refetch: refetchTelemetry,
-  } = useTelemetry(selectedFarmId)
-
-  const iotUnavailable = !USE_MOCK && iotState === SERVICE_STATE.UNAVAILABLE
-  const iotConnected = USE_MOCK || iotState === SERVICE_STATE.AVAILABLE
-
-  const effectiveZones = useMemo(() => {
-    if (zones.length > 0) {
-      const baseMetrics = defaultMockFarms[0]?.zones[0]?.metrics || {}
-      return zones.map((z, idx) => {
-        const zMetrics = JSON.parse(JSON.stringify(baseMetrics))
-        if (!USE_MOCK && !hasData) {
-          Object.keys(zMetrics).forEach((k) => {
-            zMetrics[k].values = []
-            zMetrics[k].value = null
-            zMetrics[k].hasData = false
-          })
-        }
-        if (telemetry && telemetry.temperature != null) {
-          zMetrics.temperature.value = telemetry.temperature
-          zMetrics.temperature.displayValue = `${telemetry.temperature.toFixed(1)}°C`
-          zMetrics.temperature.hasData = true
-        } else if (!hasData) {
-          zMetrics.temperature.displayValue = '--°C'
-        }
-        if (telemetry && telemetry.humidity != null) {
-          zMetrics.humidity.value = telemetry.humidity
-          zMetrics.humidity.displayValue = `${Math.round(telemetry.humidity)}%`
-          zMetrics.humidity.hasData = true
-        } else if (!hasData) {
-          zMetrics.humidity.displayValue = '--%'
-        }
-        if (telemetry && telemetry.co2 != null) {
-          zMetrics.co2.value = telemetry.co2
-          zMetrics.co2.displayValue = `${Math.round(telemetry.co2)} ppm`
-          zMetrics.co2.hasData = true
-        } else if (!hasData) {
-          zMetrics.co2.displayValue = '-- ppm'
-        }
-        if (telemetry && telemetry.light != null) {
-          zMetrics.light.value = telemetry.light
-          zMetrics.light.displayValue = `${Math.round(telemetry.light)} lux`
-          zMetrics.light.hasData = true
-        } else if (!hasData) {
-          zMetrics.light.displayValue = '-- lux'
-        }
-        return {
-          id: z.id,
-          name: z.name,
-          node: iotConnected ? `ENV-${String(idx + 1).padStart(2, '0')}` : 'Chưa kết nối',
-          lastSeen: hasData
-            ? telemetry?.timestamp
-              ? 'Dữ liệu trực tiếp'
-              : 'Đã đồng bộ'
-            : iotUnavailable
-              ? 'Chưa kết nối dịch vụ IoT'
-              : 'Chưa có dữ liệu cảm biến',
-          status: hasData ? 'live' : 'offline',
-          metrics: zMetrics,
-        }
-      })
-    }
-    return USE_MOCK ? defaultMockFarms[0]?.zones || [] : []
-  }, [zones, telemetry, hasData, iotConnected, iotUnavailable])
-
   const [zoneId, setZoneId] = useState('')
+  const [selectedDeviceByZone, setSelectedDeviceByZone] = useState({})
   const [selectedMetric, setSelectedMetric] = useState('temperature')
   const [analysisView, setAnalysisView] = useState('trend')
   const [period, setPeriod] = useState('24h')
@@ -129,6 +62,112 @@ function EnvironmentPage() {
   const [comparisonPeriod, setComparisonPeriod] = useState('24h')
   const [comparisonZoneIds, setComparisonZoneIds] = useState([])
   const [showZonePicker, setShowZonePicker] = useState(false)
+
+  const { devices } = useDevices(selectedFarmId, { requireFarmId: true })
+  const {
+    byZoneId,
+    hasAnyData,
+    allUnavailable,
+    error: telemetryError,
+    refetch: refetchTelemetry,
+  } = useZoneTelemetry(selectedFarmId, zones, devices, {
+    includeHistory: true,
+    historyLimit: 24,
+    selectedDeviceByZone,
+  })
+
+  const iotUnavailable = !USE_MOCK && allUnavailable
+  const iotConnected = USE_MOCK || hasAnyData
+
+  const effectiveZones = useMemo(() => {
+    if (zones.length > 0) {
+      const baseMetrics = defaultMockFarms[0]?.zones[0]?.metrics || {}
+      return zones.map((z) => {
+        const zEntry = byZoneId[String(z.id)] || null
+        const zTelemetry = zEntry?.telemetry || null
+        const zHasData = Boolean(zEntry?.hasData)
+        const zHistory = zEntry?.history || []
+
+        const zMetrics = JSON.parse(JSON.stringify(baseMetrics))
+        if (!USE_MOCK) {
+          Object.keys(zMetrics).forEach((k) => {
+            zMetrics[k].values = []
+            zMetrics[k].value = null
+            zMetrics[k].hasData = false
+            zMetrics[k].source = 'UNAVAILABLE'
+            zMetrics[k].sourceLabel = sourceLabel('UNAVAILABLE')
+          })
+          zMetrics.temperature.displayValue = '--°C'
+          zMetrics.humidity.displayValue = '--%'
+          zMetrics.co2.displayValue = '-- ppm'
+          zMetrics.light.displayValue = '-- lux'
+        }
+
+        if (zTelemetry) {
+          if (zTelemetry.temperature != null) {
+            const src = metricSource(zTelemetry, 'temperature')
+            zMetrics.temperature.value = zTelemetry.temperature
+            zMetrics.temperature.displayValue = `${zTelemetry.temperature.toFixed(1)}°C`
+            zMetrics.temperature.hasData = true
+            zMetrics.temperature.source = src
+            zMetrics.temperature.sourceLabel = sourceLabel(src)
+            zMetrics.temperature.values = extractMetricHistoryValues(zHistory, 'temperature')
+          }
+          if (zTelemetry.humidity != null) {
+            const src = metricSource(zTelemetry, 'humidity')
+            zMetrics.humidity.value = zTelemetry.humidity
+            zMetrics.humidity.displayValue = `${Math.round(zTelemetry.humidity)}%`
+            zMetrics.humidity.hasData = true
+            zMetrics.humidity.source = src
+            zMetrics.humidity.sourceLabel = sourceLabel(src)
+            zMetrics.humidity.values = extractMetricHistoryValues(zHistory, 'humidity')
+          }
+          if (zTelemetry.co2 != null) {
+            const src = metricSource(zTelemetry, 'co2')
+            zMetrics.co2.value = zTelemetry.co2
+            zMetrics.co2.displayValue = `${Math.round(zTelemetry.co2)} ppm`
+            zMetrics.co2.hasData = true
+            zMetrics.co2.source = src
+            zMetrics.co2.sourceLabel = sourceLabel(src)
+            zMetrics.co2.values = extractMetricHistoryValues(zHistory, 'co2')
+          }
+          if (zTelemetry.light != null) {
+            const src = metricSource(zTelemetry, 'light')
+            zMetrics.light.value = zTelemetry.light
+            zMetrics.light.displayValue = `${Math.round(zTelemetry.light)} lux`
+            zMetrics.light.hasData = true
+            zMetrics.light.source = src
+            zMetrics.light.sourceLabel = sourceLabel(src)
+            zMetrics.light.values = extractMetricHistoryValues(zHistory, 'light')
+          }
+        }
+
+        const lastSeenLabel = !zEntry || zEntry.status === 'no_sensor'
+          ? 'Chưa gán cảm biến'
+          : zEntry.isLive
+            ? `${zEntry.sourceLabel} · Trực tiếp`
+            : zEntry.isStale
+              ? `${zEntry.sourceLabel} · Dữ liệu cũ (${zEntry.lastUpdatedText})`
+              : zEntry.status === 'unavailable'
+                ? 'Chưa kết nối dịch vụ IoT'
+                : 'Chưa có dữ liệu cảm biến'
+
+        return {
+          id: z.id,
+          name: z.name,
+          node: zEntry?.nodeId || 'Chưa có cảm biến',
+          lastSeen: lastSeenLabel,
+          hasData: zHasData,
+          isLive: Boolean(zEntry?.isLive),
+          status: zEntry?.isLive ? 'live' : 'offline',
+          hasMultipleDevices: Boolean(zEntry?.hasMultipleDevices),
+          devices: zEntry?.devices || [],
+          metrics: zMetrics,
+        }
+      })
+    }
+    return USE_MOCK ? defaultMockFarms[0]?.zones || [] : []
+  }, [zones, byZoneId])
 
   const emptyMetrics = {
     temperature: {
@@ -274,6 +313,7 @@ function EnvironmentPage() {
                   onChange={(nextFarmId) => {
                     setSelectedFarmId(nextFarmId)
                     setZoneId('')
+                    setSelectedDeviceByZone({})
                     setComparisonZoneIds([])
                     setShowZonePicker(false)
                   }}
@@ -295,11 +335,28 @@ function EnvironmentPage() {
                   }}
                 />
 
+                {selectedZone.hasMultipleDevices && (
+                  <EnvironmentSelect
+                    label="Thiết bị"
+                    value={selectedZone.node}
+                    options={selectedZone.devices.map((d) => ({
+                      value: d.nodeId,
+                      label: `${d.nodeId} (${d.sourceLabel})`,
+                    }))}
+                    onChange={(nextNodeId) =>
+                      setSelectedDeviceByZone((prev) => ({
+                        ...prev,
+                        [String(activeZoneId)]: nextNodeId,
+                      }))
+                    }
+                  />
+                )}
+
                 <div className="env-node-field">
                   <span>Sensor Node</span>
                   <strong>{selectedZone.node}</strong>
                   <small>
-                    <i className={hasData ? 'env-dot-online' : 'env-dot-offline'} />
+                    <i className={selectedZone.isLive ? 'env-dot-online' : 'env-dot-offline'} />
                     {selectedZone.lastSeen}
                   </small>
                 </div>

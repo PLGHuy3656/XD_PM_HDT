@@ -1,9 +1,18 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import NotificationPopover from '../common/NotificationPopover'
 import { useAuth } from '../../context/AuthContext'
+import { farmsApi } from '../../api/modules/farmsApi'
+import { useDevices } from '../../features/devices/hooks/useDevices'
 import { formatHeaderEnvironment } from '../../features/telemetry/adapters/telemetryAdapter'
 import { useFarmTelemetry } from '../../features/telemetry/farmTelemetryPoller'
+import { useZoneTelemetry } from '../../features/telemetry/hooks/useZoneTelemetry'
+import {
+  HEADER_ZONE_AUTO,
+  readHeaderZonePref,
+  resolveEffectiveHeaderZoneId,
+  writeHeaderZonePref,
+} from '../../features/telemetry/zoneTelemetryUtils'
 import { isSimulatedTelemetry, formatRelativeTime } from '../../features/telemetry/provenance'
 import { clearActiveFarm, useActiveFarm } from '../../features/farms/activeFarmStore'
 import { USE_MOCK } from '../../api/config'
@@ -68,27 +77,126 @@ function Header() {
   const { user, logout, isMockMode } = useAuth()
   // INT01-R1: Header telemetry follows the farm the user selected on a page (never "first farm")
   const activeFarm = useActiveFarm(user?.id)
-  const farmTelemetry = useFarmTelemetry(USE_MOCK ? null : activeFarm?.farmId || null)
+  const activeFarmId = !USE_MOCK && activeFarm?.farmId ? String(activeFarm.farmId) : null
+
+  const [headerZonesState, setHeaderZonesState] = useState({ farmId: null, zones: [] })
+  const [zonePrefState, setZonePrefState] = useState(() => ({
+    key: null,
+    zoneId: HEADER_ZONE_AUTO,
+    deviceId: null,
+  }))
+
+  const prefKey = user?.id && activeFarmId ? `${user.id}::${activeFarmId}` : null
+  const activePref = useMemo(() => {
+    if (!prefKey) return { zoneId: HEADER_ZONE_AUTO, deviceId: null }
+    if (zonePrefState.key === prefKey) {
+      return { zoneId: zonePrefState.zoneId, deviceId: zonePrefState.deviceId }
+    }
+    return readHeaderZonePref(user?.id, activeFarmId)
+  }, [prefKey, zonePrefState, user?.id, activeFarmId])
+
+  useEffect(() => {
+    if (!activeFarmId) return undefined
+    const controller = new AbortController()
+    farmsApi
+      .getFarmZones(activeFarmId, { signal: controller.signal })
+      .then((res) => {
+        if (controller.signal.aborted) return
+        const raw = Array.isArray(res) ? res : Array.isArray(res?.zones) ? res.zones : []
+        const normalized = raw
+          .map((z) => ({
+            id: String(z.id || z.zone_id || ''),
+            name: z.name || z.zone_name || z.zone_code || 'Khu vực',
+          }))
+          .filter((z) => z.id)
+        setHeaderZonesState({ farmId: activeFarmId, zones: normalized })
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setHeaderZonesState({ farmId: activeFarmId, zones: [] })
+        }
+      })
+    return () => controller.abort()
+  }, [activeFarmId])
+
+  const headerZones = headerZonesState.farmId === activeFarmId ? headerZonesState.zones : []
+  const effectiveZoneId = resolveEffectiveHeaderZoneId(activePref.zoneId, headerZones)
+  const isZoneLocked = Boolean(activeFarmId) && effectiveZoneId !== HEADER_ZONE_AUTO
+
+  const { devices: headerDevices } = useDevices(activeFarmId, { requireFarmId: true })
+
+  // In AUTO mode, keep the existing farm-level poller; in Zone mode, poll only the selected zone's device(s)
+  const farmTelemetry = useFarmTelemetry(activeFarmId && !isZoneLocked ? activeFarmId : null)
+  const targetPollZones = useMemo(
+    () => (isZoneLocked ? headerZones.filter((z) => String(z.id) === effectiveZoneId) : []),
+    [isZoneLocked, headerZones, effectiveZoneId],
+  )
+  const selectedDeviceByZone = useMemo(
+    () => (isZoneLocked && activePref.deviceId ? { [effectiveZoneId]: activePref.deviceId } : {}),
+    [isZoneLocked, effectiveZoneId, activePref.deviceId],
+  )
+  const zoneTelemetry = useZoneTelemetry(activeFarmId, targetPollZones, headerDevices, {
+    selectedDeviceByZone,
+  })
+  const lockedZoneEntry = isZoneLocked ? zoneTelemetry.byZoneId[effectiveZoneId] || null : null
+
+  const handleHeaderZoneChange = (nextZoneId) => {
+    if (!user?.id || !activeFarmId) return
+    const next = nextZoneId || HEADER_ZONE_AUTO
+    writeHeaderZonePref(user.id, activeFarmId, next, null)
+    setZonePrefState({ key: prefKey, zoneId: next, deviceId: null })
+  }
+
+  const handleHeaderDeviceChange = (nextNodeId) => {
+    if (!user?.id || !activeFarmId || !isZoneLocked) return
+    writeHeaderZonePref(user.id, activeFarmId, effectiveZoneId, nextNodeId || null)
+    setZonePrefState({ key: prefKey, zoneId: effectiveZoneId, deviceId: nextNodeId || null })
+  }
+
   const headerState = USE_MOCK
     ? { kind: 'mock', label: 'Dữ liệu minh họa (Mock)' }
     : !activeFarm
       ? { kind: 'none', label: 'Chưa chọn nhà yến' }
-      : farmTelemetry.status === 'forbidden'
-        ? { kind: 'error', label: 'Không có quyền xem nhà yến này' }
-        : farmTelemetry.status === 'unavailable'
-          ? { kind: 'error', label: 'Mất kết nối dịch vụ IoT' }
-          : farmTelemetry.status === 'error'
-            ? { kind: 'error', label: 'Lỗi tải số liệu' }
-            : farmTelemetry.status === 'empty'
-              ? { kind: 'empty', label: 'Chưa có dữ liệu cảm biến' }
-              : farmTelemetry.status === 'loading'
-                ? { kind: 'loading', label: 'Đang tải…' }
-                : farmTelemetry.status === 'stale'
-                  ? { kind: 'stale', label: `Dữ liệu cũ · ${formatRelativeTime(farmTelemetry.telemetry?.timestamp)}` }
-                  : isSimulatedTelemetry(farmTelemetry.telemetry)
-                    ? { kind: 'simulated', label: 'Mô phỏng · ESP32 Simulator' }
-                    : { kind: 'live', label: 'Trực tiếp' }
-  const showValues = USE_MOCK || ['ok', 'stale'].includes(farmTelemetry.status)
+      : isZoneLocked
+        ? zoneTelemetry.loading && !lockedZoneEntry?.hasData
+          ? { kind: 'loading', label: 'Đang tải…' }
+          : !lockedZoneEntry || lockedZoneEntry.status === 'no_sensor'
+            ? { kind: 'empty', label: 'Chưa gán cảm biến' }
+            : lockedZoneEntry.status === 'unavailable'
+              ? { kind: 'error', label: 'Mất kết nối dịch vụ IoT' }
+              : lockedZoneEntry.status === 'error'
+                ? { kind: 'error', label: 'Lỗi tải số liệu' }
+                : lockedZoneEntry.status === 'empty'
+                  ? { kind: 'empty', label: `${lockedZoneEntry.nodeId ? `${lockedZoneEntry.nodeId} · ` : ''}Chưa có dữ liệu` }
+                  : lockedZoneEntry.isStale
+                    ? { kind: 'stale', label: `${lockedZoneEntry.nodeId} · Dữ liệu cũ · ${lockedZoneEntry.lastUpdatedText}` }
+                    : lockedZoneEntry.source === 'SIMULATED'
+                      ? { kind: 'simulated', label: `${lockedZoneEntry.nodeId} · Mô phỏng` }
+                      : { kind: 'live', label: `${lockedZoneEntry.nodeId} · Cảm biến thật` }
+        : farmTelemetry.status === 'forbidden'
+          ? { kind: 'error', label: 'Không có quyền xem nhà yến này' }
+          : farmTelemetry.status === 'unavailable'
+            ? { kind: 'error', label: 'Mất kết nối dịch vụ IoT' }
+            : farmTelemetry.status === 'error'
+              ? { kind: 'error', label: 'Lỗi tải số liệu' }
+              : farmTelemetry.status === 'empty'
+                ? { kind: 'empty', label: 'Chưa có dữ liệu cảm biến' }
+                : farmTelemetry.status === 'loading'
+                  ? { kind: 'loading', label: 'Đang tải…' }
+                  : farmTelemetry.status === 'stale'
+                    ? { kind: 'stale', label: `${farmTelemetry.telemetry?.deviceId ? `${farmTelemetry.telemetry.deviceId} · ` : ''}Dữ liệu cũ · ${formatRelativeTime(farmTelemetry.telemetry?.timestamp)}` }
+                    : isSimulatedTelemetry(farmTelemetry.telemetry)
+                      ? { kind: 'simulated', label: `${farmTelemetry.telemetry?.deviceId || 'Simulator'} · Mô phỏng` }
+                      : { kind: 'live', label: `${farmTelemetry.telemetry?.deviceId ? `${farmTelemetry.telemetry.deviceId} · ` : ''}Cảm biến thật` }
+
+  const activeTelemetryData = isZoneLocked
+    ? lockedZoneEntry?.hasData
+      ? lockedZoneEntry.telemetry
+      : null
+    : ['ok', 'stale'].includes(farmTelemetry.status)
+      ? farmTelemetry.telemetry
+      : null
+  const showValues = USE_MOCK || Boolean(activeTelemetryData)
 
   const [profileOpen, setProfileOpen] = useState(false)
   const [scrolled, setScrolled] = useState(false)
@@ -101,7 +209,7 @@ function Header() {
   const displayName = user?.name || 'NestMate User'
   const roleLabel = roleLabels[user?.role] || 'Người dùng'
   const displayEnvironment = formatHeaderEnvironment(
-    USE_MOCK ? null : showValues ? farmTelemetry.telemetry : null,
+    USE_MOCK ? null : showValues ? activeTelemetryData : null,
     isMockMode,
   )
 
@@ -252,12 +360,46 @@ function Header() {
         className={`header-environment header-environment--${headerState.kind}`}
         data-testid="header-telemetry"
         data-telemetry-state={headerState.kind}
+        data-telemetry-zone={effectiveZoneId}
         title={activeFarm?.farmName ? `Số liệu của: ${activeFarm.farmName}` : headerState.label}
       >
         <div className="header-environment-context">
           <span>{activeFarm?.farmName || (USE_MOCK ? 'Mock' : 'Nhà yến')}</span>
           <strong>{headerState.label}</strong>
         </div>
+        {!USE_MOCK && activeFarmId && headerZones.length > 0 && (
+          <div className="header-zone-controls">
+            <select
+              className="header-zone-select"
+              data-testid="header-zone-select"
+              aria-label="Chọn khu vực hiển thị trên thanh tiêu đề"
+              value={effectiveZoneId}
+              onChange={(e) => handleHeaderZoneChange(e.target.value)}
+            >
+              <option value={HEADER_ZONE_AUTO}>Tự động</option>
+              {headerZones.map((z) => (
+                <option key={z.id} value={z.id}>
+                  {z.name}
+                </option>
+              ))}
+            </select>
+            {isZoneLocked && lockedZoneEntry?.hasMultipleDevices && (
+              <select
+                className="header-zone-select header-zone-select--device"
+                data-testid="header-device-select"
+                aria-label="Chọn thiết bị trong khu vực"
+                value={lockedZoneEntry.nodeId || ''}
+                onChange={(e) => handleHeaderDeviceChange(e.target.value)}
+              >
+                {lockedZoneEntry.devices.map((d) => (
+                  <option key={d.nodeId} value={d.nodeId}>
+                    {d.nodeId}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
         {displayEnvironment.map((item) => (
           <div
             className="header-environment-item"

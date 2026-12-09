@@ -7,8 +7,8 @@ import ActuatorControlPanel from '../../../components/features/farm-owner/enviro
 import { ErrorMessage, EmptyState } from '../../../components/common/feedback/index.js'
 import { controlFarms as defaultMockFarms } from '../../../components/features/farm-owner/environment/environmentMockData'
 import { useFarms } from '../../../features/farms/hooks/useFarms'
-import { useTelemetry } from '../../../features/telemetry/hooks/useTelemetry'
-import { SERVICE_STATE } from '../../../api/serviceStatus.js'
+import { useDevices } from '../../../features/devices/hooks/useDevices'
+import { useZoneTelemetry } from '../../../features/telemetry/hooks/useZoneTelemetry'
 import { USE_MOCK } from '../../../api/config.js'
 import './EnvironmentControlPage.css'
 
@@ -35,31 +35,38 @@ function EnvironmentControlPage() {
     error: farmsError,
   } = useFarms()
 
+  const { devices } = useDevices(selectedFarmId, { requireFarmId: true })
   const {
-    hasData: hasTelemetry,
+    byZoneId,
+    hasAnyData: hasTelemetry,
+    allUnavailable,
     error: telemetryError,
-    serviceState: iotState,
     refetch: refetchTelemetry,
-  } = useTelemetry(selectedFarmId)
+  } = useZoneTelemetry(selectedFarmId, zones, devices)
 
-  const iotUnavailable = !USE_MOCK && iotState === SERVICE_STATE.UNAVAILABLE
-  const iotConnected = USE_MOCK || iotState === SERVICE_STATE.AVAILABLE
+  const iotUnavailable = !USE_MOCK && allUnavailable
+  const iotConnected = USE_MOCK || hasTelemetry
   // Actuator command execution requires a verified live IoT control API (or explicit mock mode)
   const iotControlAvailable = USE_MOCK
 
   const effectiveZones =
     zones.length > 0
-      ? zones.map((z, idx) => ({
-          ...z,
-          controller: iotConnected
-            ? `ESP32-CTRL-${String(idx + 1).padStart(2, '0')}`
-            : 'Chưa kết nối',
-          lastSync: iotConnected
-            ? 'Đã đồng bộ'
-            : iotUnavailable
-              ? 'Chưa kết nối dịch vụ IoT'
-              : 'Chưa có dữ liệu bộ điều khiển',
-        }))
+      ? zones.map((z) => {
+          const zEntry = byZoneId[String(z.id)] || null
+          return {
+            ...z,
+            controller: zEntry?.nodeId || 'Chưa gán thiết bị',
+            lastSync: !zEntry || zEntry.status === 'no_sensor'
+              ? 'Chưa gán thiết bị cho khu vực'
+              : zEntry.isLive
+                ? `${zEntry.sourceLabel} · Trực tiếp`
+                : zEntry.isStale
+                  ? `${zEntry.sourceLabel} · Dữ liệu cũ (${zEntry.lastUpdatedText})`
+                  : iotUnavailable
+                    ? 'Chưa kết nối dịch vụ IoT'
+                    : 'Chưa có dữ liệu bộ điều khiển',
+          }
+        })
       : selectedFarm?.zones || (USE_MOCK ? defaultMockFarms[0]?.zones : []) || []
 
   const [selectedZoneId, setSelectedZoneId] = useState('')
