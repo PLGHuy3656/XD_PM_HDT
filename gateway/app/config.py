@@ -1,6 +1,6 @@
 """Configuration settings for SwiftletCare API Gateway (CP11 Phase 1 & Phase 2)."""
 from pathlib import Path
-from pydantic import field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -55,8 +55,11 @@ class GatewaySettings(BaseSettings):
     # Redis Cache & Token Blacklist
     redis_url: str = "redis://127.0.0.1:6379/1"
 
-    # CORS
-    allowed_origins: str = "*"
+    # CORS — explicit origin allowlist; supports canonical ALLOWED_ORIGINS and legacy CORS_ORIGINS
+    allowed_origins: str = Field(
+        default="http://localhost:5173,http://127.0.0.1:5173,http://localhost:59080,http://127.0.0.1:59080",
+        validation_alias=AliasChoices("allowed_origins", "ALLOWED_ORIGINS", "CORS_ORIGINS"),
+    )
 
     @field_validator("jwt_secret")
     @classmethod

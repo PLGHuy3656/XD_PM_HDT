@@ -117,7 +117,19 @@ async def proxy_auth_logout(
     auth_header = request.headers.get("authorization", "")
     token = auth_header.split(" ", 1)[1].strip() if " " in auth_header else auth_header.strip()
     if token:
-        revoke_token(token)
+        try:
+            revoked = revoke_token(token)
+        except Exception as exc:
+            logger.error("Token revocation backend error during logout: %s", type(exc).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Service Unavailable: Token revocation backend unreachable",
+            ) from exc
+        if not revoked:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Service Unavailable: Token revocation backend unreachable",
+            )
     return JSONResponse(
         status_code=status.HTTP_200_OK,
         content={"status": "ok", "message": "Successfully logged out"},

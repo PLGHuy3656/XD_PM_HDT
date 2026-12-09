@@ -100,3 +100,70 @@ def test_redis_unconfigured_fail_closed(jwt_tokens):
         with pytest.raises(HTTPException) as exc_info:
             decode_and_verify_token(jwt_tokens["valid"])
         assert exc_info.value.status_code == 503
+
+
+def test_logout_returns_200_when_revocation_succeeds(jwt_tokens):
+    from fastapi.testclient import TestClient
+    from app.auth import get_current_gateway_user
+    from app.main import app
+
+    app.dependency_overrides[get_current_gateway_user] = lambda: {
+        "id": "u1",
+        "roles": ["FARM_OWNER"],
+        "status": "ACTIVE",
+    }
+    try:
+        with patch("app.routes.revoke_token", return_value=True):
+            resp = TestClient(app).post(
+                "/api/auth/logout",
+                headers={"Authorization": f"Bearer {jwt_tokens['valid']}"},
+            )
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ok"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_logout_returns_503_when_revocation_returns_false(jwt_tokens):
+    from fastapi.testclient import TestClient
+    from app.auth import get_current_gateway_user
+    from app.main import app
+
+    app.dependency_overrides[get_current_gateway_user] = lambda: {
+        "id": "u1",
+        "roles": ["FARM_OWNER"],
+        "status": "ACTIVE",
+    }
+    try:
+        with patch("app.routes.revoke_token", return_value=False):
+            resp = TestClient(app).post(
+                "/api/auth/logout",
+                headers={"Authorization": f"Bearer {jwt_tokens['valid']}"},
+            )
+        assert resp.status_code == 503
+        assert "unreachable" in resp.json()["detail"].lower()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_logout_returns_503_when_revocation_raises_backend_error(jwt_tokens):
+    from fastapi.testclient import TestClient
+    from app.auth import get_current_gateway_user
+    from app.main import app
+
+    app.dependency_overrides[get_current_gateway_user] = lambda: {
+        "id": "u1",
+        "roles": ["FARM_OWNER"],
+        "status": "ACTIVE",
+    }
+    try:
+        with patch("app.routes.revoke_token", side_effect=ConnectionError("Redis down")):
+            resp = TestClient(app).post(
+                "/api/auth/logout",
+                headers={"Authorization": f"Bearer {jwt_tokens['valid']}"},
+            )
+        assert resp.status_code == 503
+        assert "redis down" not in resp.text.lower()
+    finally:
+        app.dependency_overrides.clear()
+
