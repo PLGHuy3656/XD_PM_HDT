@@ -28,10 +28,10 @@ counting:
 predator:
   classes: [rat, snake]       # Open Question 7.5: có thể giảm class
   conf_threshold:
-    rat: 0.48
-    snake: 0.30
-  min_consecutive_frames: 3   # yêu cầu 3 frame liên tiếp để chống báo giả chim bay mờ thành chuột
-  cooldown_s: 5               # cho phép cảnh báo lại nhanh khi thiên địch xuất hiện lại
+    rat: 0.50
+    snake: 0.50
+  min_consecutive_frames: 1   # mọi phát hiện thiên địch >= 50% đều kích hoạt cảnh báo ngay, không bỏ sót frame đơn lẻ
+  cooldown_s: 3               # cooldown ngắn để thu đủ các lần xuất hiện thiên địch >= 50% mà không spam trùng trong cùng giây
   anomaly_drop_ratio: null    # (tuỳ chọn) cảnh báo khi net change giảm bất thường
 
 snapshot:

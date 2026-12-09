@@ -44,7 +44,12 @@ class RabbitMQConnectionManager:
 
     @property
     def is_connected(self) -> bool:
-        return self._connection is not None and not self._connection.is_closed
+        return (
+            self._connection is not None
+            and not self._connection.is_closed
+            and self._channel is not None
+            and not self._channel.is_closed
+        )
 
     async def connect(self) -> None:
         """Establishes robust connection and declares topic exchange with publisher confirms."""
@@ -62,13 +67,14 @@ class RabbitMQConnectionManager:
             )
 
             try:
-                self._connection = await aio_pika.connect_robust(
-                    host=self.host,
-                    port=self.port,
-                    login=self.user,
-                    password=self.password,
-                    virtualhost=self.vhost,
-                )
+                if self._connection is None or self._connection.is_closed:
+                    self._connection = await aio_pika.connect_robust(
+                        host=self.host,
+                        port=self.port,
+                        login=self.user,
+                        password=self.password,
+                        virtualhost=self.vhost,
+                    )
                 self._channel = await self._connection.channel(publisher_confirms=True)
                 self._exchange = await self._channel.declare_exchange(
                     name=self.exchange_name,

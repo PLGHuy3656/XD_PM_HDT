@@ -183,6 +183,60 @@ class TestRabbitMQPublisherUnit:
         assert publisher.failed_count == 1
         assert "Broker unreachable" in str(publisher.last_error)
 
+    @pytest.mark.anyio
+    async def test_publish_nowait_from_worker_thread_uses_bound_event_loop(self) -> None:
+        """Regression test: worker threads must dispatch onto the bound main loop, not asyncio.run()."""
+        import threading
+
+        main_loop = asyncio.get_running_loop()
+        publish_loops: List[asyncio.AbstractEventLoop] = []
+        done = asyncio.Event()
+
+        mock_exchange = AsyncMock(spec=aio_pika.abc.AbstractExchange)
+
+        async def _record_loop(*args: Any, **kwargs: Any) -> None:
+            publish_loops.append(asyncio.get_running_loop())
+            if len(publish_loops) == 2:
+                done.set()
+
+        mock_exchange.publish = AsyncMock(side_effect=_record_loop)
+
+        mock_conn_mgr = MagicMock(spec=RabbitMQConnectionManager)
+        mock_conn_mgr.is_connected = True
+        mock_conn_mgr.connect = AsyncMock()
+        mock_conn_mgr.close = AsyncMock()
+        mock_conn_mgr.get_exchange = AsyncMock(return_value=mock_exchange)
+
+        publisher = RabbitMQEventPublisher(connection_manager=mock_conn_mgr)
+        await publisher.connect()
+
+        def _worker() -> None:
+            publisher.publish_nowait(_build_sample_predator_event())
+            publisher.publish_nowait(_build_sample_predator_event())
+
+        t = threading.Thread(target=_worker)
+        t.start()
+        t.join(timeout=5)
+        await asyncio.wait_for(done.wait(), timeout=5)
+        await publisher.close()
+
+        assert publisher.published_count == 2
+        assert publisher.failed_count == 0
+        assert publish_loops == [main_loop, main_loop]
+        mock_conn_mgr.close.assert_awaited_once()
+
+    def test_connection_manager_is_connected_requires_open_channel(self) -> None:
+        """is_connected must be False when the channel is closed even if connection is open."""
+        mgr = RabbitMQConnectionManager()
+        mock_conn = MagicMock()
+        mock_conn.is_closed = False
+        mock_chan = MagicMock()
+        mock_chan.is_closed = True
+        mgr._connection = mock_conn
+        mgr._channel = mock_chan
+
+        assert mgr.is_connected is False
+
 
 class TestPipelineToPublisherIntegration:
     """Verifies end-to-end integration between AI pipeline events and publisher sink."""
