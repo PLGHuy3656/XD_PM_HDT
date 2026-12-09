@@ -59,9 +59,9 @@ export function useDevices(farmId = null, { requireFarmId = false } = {}) {
   const runDeviceMutation = useCallback(
     async (fn, fallbackError) => {
       try {
-        await fn()
+        const data = await fn()
         await fetchDevices()
-        return { success: true }
+        return { success: true, data }
       } catch (err) {
         return { success: false, error: err?.message || fallbackError }
       }

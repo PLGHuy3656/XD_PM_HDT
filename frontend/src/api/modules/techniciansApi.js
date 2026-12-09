@@ -93,6 +93,56 @@ export const techniciansApi = {
   async unassignFarm(technicianId, farmId, options = {}) {
     return apiClient.delete(ENDPOINTS.TECHNICIANS.ASSIGN_FARM(technicianId, farmId), options)
   },
+
+  // HW01-CP3: 5-stage Technician Installation workflow (/api/technicians/me/installations)
+  async listInstallations(farmId = null, options = {}) {
+    const params = farmId ? { farm_id: farmId } : undefined
+    return apiClient.get('/api/technicians/me/installations', { ...options, params })
+  },
+
+  async createInstallation(payload, options = {}) {
+    return apiClient.post('/api/technicians/me/installations', payload, options)
+  },
+
+  async saveInstallationConfiguration(installationId, configuration, options = {}) {
+    return apiClient.patch(
+      `/api/technicians/me/installations/${encodeURIComponent(installationId)}/configuration`,
+      { configuration },
+      options,
+    )
+  },
+
+  async activateInstallation(installationId, options = {}) {
+    return apiClient.post(
+      `/api/technicians/me/installations/${encodeURIComponent(installationId)}/activate`,
+      {},
+      options,
+    )
+  },
+
+  async retryInstallationProvisioning(installationId, options = {}) {
+    return apiClient.post(
+      `/api/technicians/me/installations/${encodeURIComponent(installationId)}/provision`,
+      {},
+      options,
+    )
+  },
+
+  async validateInstallation(installationId, options = {}) {
+    return apiClient.post(
+      `/api/technicians/me/installations/${encodeURIComponent(installationId)}/validate`,
+      {},
+      options,
+    )
+  },
+
+  async handoverInstallation(installationId, options = {}) {
+    return apiClient.post(
+      `/api/technicians/me/installations/${encodeURIComponent(installationId)}/handover`,
+      {},
+      options,
+    )
+  },
 }
 
 export default techniciansApi
