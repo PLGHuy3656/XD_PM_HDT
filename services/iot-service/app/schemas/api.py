@@ -120,6 +120,18 @@ class ConfigCommandRequest(BaseModel):
     )
 
 
+class ProvisionCommandRequest(BaseModel):
+    """Request body for internal POST /api/iot/devices/{device_id}/commands/provision.
+
+    Does NOT accept commandId from client (extra="forbid").
+    """
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    farmId: str = Field(..., min_length=1, max_length=100)
+    zoneId: str = Field(..., min_length=1, max_length=100)
+    serialNumber: str = Field(..., min_length=1, max_length=100)
+
+
 class CommandResponse(BaseModel):
     """CamelCase API representation of a device command record."""
     model_config = ConfigDict(extra="forbid")
