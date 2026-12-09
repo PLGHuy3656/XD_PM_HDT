@@ -102,7 +102,7 @@ class ManagementCameraMetadataResolver(CameraMetadataResolver):
                     return value
                 self._cache.pop(camera_id, None)
 
-        url = f"{self._base_url}/api/cameras/{quote(camera_id, safe='')}"
+        url = f"{self._base_url}/internal/v1/devices/{quote(camera_id, safe='')}"
         headers = {"Accept": "application/json"}
         if self._internal_service_key:
             headers["X-Internal-Service-Key"] = self._internal_service_key
