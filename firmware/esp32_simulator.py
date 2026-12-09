@@ -14,6 +14,8 @@ Giúp bất kỳ ai clone project về có thể chạy thử NGAY LẬP TỨC m
 """
 
 import sys
+import ssl
+import ipaddress
 import time
 import json
 import random
@@ -33,6 +35,8 @@ MQTT_BROKER   = os.getenv("MQTT_BROKER_HOST", "127.0.0.1")
 MQTT_PORT     = int(os.getenv("MQTT_BROKER_PORT", "1883"))
 MQTT_USERNAME = os.getenv("MQTT_USERNAME", "")
 MQTT_PASSWORD = os.getenv("MQTT_PASSWORD", "")
+MQTT_TLS_ENABLED = os.getenv("MQTT_TLS_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+MQTT_TLS_CA_CERTS = os.getenv("MQTT_TLS_CA_CERTS", "").strip() or None
 DEVICE_ID     = os.getenv("DEVICE_ID", "SWC-DEMO-NODE-001")
 EXTRA_DEVICE_IDS = [
     d.strip()
@@ -222,6 +226,19 @@ def on_message(client, userdata, msg):
     except Exception as e:
         print(f"[ERROR] Loi xu ly lenh MQTT: {e}")
 
+def _is_trusted_lan_host(host: str) -> bool:
+    h = (host or "").strip().lower()
+    if not h:
+        return False
+    if h in ("localhost", "mosquitto") or h.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+        return ip.is_private or ip.is_loopback
+    except ValueError:
+        return False
+
+
 def main():
     print("==================================================================")
     print("    SWIFTLETCARE - ESP32 VIRTUAL HARDWARE SIMULATOR (TV1)        ")
@@ -240,6 +257,20 @@ def main():
     client.on_message = on_message
     if MQTT_USERNAME:
         client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD or None)
+
+    if not MQTT_TLS_ENABLED and (MQTT_PORT == 8883 or not _is_trusted_lan_host(MQTT_BROKER)):
+        print("[SECURITY] Plaintext MQTT is restricted to trusted private LAN hosts only; set MQTT_TLS_ENABLED=true.")
+        return
+
+    if MQTT_TLS_ENABLED:
+        # Strict certificate and hostname verification (no tls_insecure_set(True))
+        client.tls_set(
+            ca_certs=MQTT_TLS_CA_CERTS,
+            cert_reqs=ssl.CERT_REQUIRED,
+            tls_version=ssl.PROTOCOL_TLS_CLIENT,
+        )
+        client.tls_insecure_set(False)
+        print(f" [i] TLS:      ENABLED (ca_certs={MQTT_TLS_CA_CERTS or 'system-default'})")
 
     # Thiet lap LWT (Last Will and Testament)
     client.will_set(TOPIC_STATUS, json.dumps({"status": "offline"}), qos=1, retain=True)
