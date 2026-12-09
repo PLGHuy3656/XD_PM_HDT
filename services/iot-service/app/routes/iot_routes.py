@@ -12,6 +12,7 @@ from app.schemas.api import (
     CommandResponse,
     ConfigCommandRequest,
     PresenceResponse,
+    ProvisionCommandRequest,
     RelayCommandRequest,
     TelemetryResponse,
 )
@@ -241,6 +242,33 @@ def create_config_command(
             target_temp=body.targetTemp,
             target_hum=body.targetHum,
             is_auto_mode=body.isAutoMode,
+        )
+    except (TopicParseError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+    return CommandResponse.from_domain(cmd)
+
+
+@router.post(
+    "/devices/{device_id}/commands/provision",
+    response_model=CommandResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Issue PROVISION_DEVICE command to a device (internal authenticated Management->IoT)",
+)
+def create_provision_command(
+    device_id: str,
+    body: ProvisionCommandRequest,
+    svc: DeviceCommandService = Depends(get_command_service),
+) -> CommandResponse:
+    _ensure_registered_command_target(device_id)
+    try:
+        cmd = svc.send_provision_device_command(
+            device_id=device_id,
+            farm_id=body.farmId,
+            zone_id=body.zoneId,
+            serial_number=body.serialNumber,
         )
     except (TopicParseError, ValueError) as exc:
         raise HTTPException(

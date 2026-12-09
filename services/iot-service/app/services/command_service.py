@@ -17,6 +17,7 @@ from app.repositories.command_repository import (
 from app.schemas.command import (
     ACTIVE_COMMAND_STATUSES,
     DeviceCommand,
+    ProvisionDevicePayload,
     RelayTarget,
     SetRelayPayload,
     UpdateThresholdsPayload,
@@ -123,6 +124,29 @@ class DeviceCommandService:
         return self._dispatch_command(
             device_id=device_id,
             action="UPDATE_THRESHOLDS",
+            payload_dict=payload.model_dump(),
+        )
+
+    def send_provision_device_command(
+        self,
+        device_id: str,
+        farm_id: str,
+        zone_id: str,
+        serial_number: str,
+    ) -> DeviceCommand:
+        """Validates, creates, and publishes a PROVISION_DEVICE command using existing command infra."""
+        command_id = str(uuid.uuid4())
+        payload = ProvisionDevicePayload(
+            commandId=command_id,
+            action="PROVISION_DEVICE",
+            farmId=farm_id,
+            zoneId=zone_id,
+            serialNumber=serial_number,
+        )
+
+        return self._dispatch_command(
+            device_id=device_id,
+            action="PROVISION_DEVICE",
             payload_dict=payload.model_dump(),
         )
 

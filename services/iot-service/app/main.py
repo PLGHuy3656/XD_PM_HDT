@@ -30,6 +30,26 @@ async def command_timeout_sweeper(interval_seconds: float) -> None:
             logger.warning("[COMMAND TIMEOUT SWEEP WARNING] %s", exc)
 
 
+async def presence_stale_sweeper(interval_seconds: float) -> None:
+    """CP08: background heartbeat watchdog transitioning silent ONLINE devices to STALE.
+
+    Handles temporary DB/runtime exceptions without terminating the watchdog loop.
+    """
+    from app.services.presence_service import presence_service
+
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            stale = await asyncio.to_thread(presence_service.evaluate_stale_devices)
+            if stale:
+                logger.info(
+                    "[PRESENCE STALE SWEEP] %d device(s) -> STALE",
+                    len(stale),
+                )
+        except Exception as exc:  # never let the watchdog die on temporary DB failures
+            logger.warning("[PRESENCE STALE SWEEP WARNING] %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manages service lifespan: initializes PostgreSQL pool & migrations (when configured),
@@ -75,6 +95,13 @@ async def lifespan(app: FastAPI):
         )
     app.state.command_timeout_sweeper = sweeper_task
 
+    presence_sweeper_task = None
+    if settings.presence_stale_sweeper_enabled:
+        presence_sweeper_task = asyncio.create_task(
+            presence_stale_sweeper(settings.presence_stale_sweep_interval_seconds)
+        )
+    app.state.presence_stale_sweeper = presence_sweeper_task
+
     # INT05-R3 FR-ALT-07: predator alarm automation (kill switch + allowlist are enforced inside the service)
     alarm_task, alarm_consumer = None, None
     if app.state.db_initialized:
@@ -103,6 +130,10 @@ async def lifespan(app: FastAPI):
         alarm_task.cancel()
         with suppress(asyncio.CancelledError):
             await alarm_task
+    if presence_sweeper_task is not None:
+        presence_sweeper_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await presence_sweeper_task
     if sweeper_task is not None:
         sweeper_task.cancel()
         with suppress(asyncio.CancelledError):
@@ -146,6 +177,7 @@ def health_runtime():
     else:
         mqtt_state = "connected" if mqtt_manager.is_connected else "disconnected"
     sweeper = getattr(app.state, "command_timeout_sweeper", None)
+    presence_sweeper = getattr(app.state, "presence_stale_sweeper", None)
     if not settings.iot_database_url:
         db_state = "memory"
     else:
@@ -161,6 +193,10 @@ def health_runtime():
         "mqtt": mqtt_state,
         "commandTimeoutSweeper": "running" if (sweeper is not None and not sweeper.done()) else "stopped",
         "commandAckTimeoutSeconds": settings.command_ack_timeout_seconds,
+        "presenceStaleSweeper": (
+            "running" if (presence_sweeper is not None and not presence_sweeper.done()) else "stopped"
+        ),
+        "deviceStaleTimeoutSeconds": settings.device_stale_timeout_seconds,
     }
 
 
