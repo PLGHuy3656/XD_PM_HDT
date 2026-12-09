@@ -5,7 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 RelayTarget = Literal["misting", "fan", "heater", "alarm"]
-CommandAction = Literal["SET_RELAY", "UPDATE_THRESHOLDS"]
+CommandAction = Literal["SET_RELAY", "UPDATE_THRESHOLDS", "PROVISION_DEVICE"]
 CommandStatus = Literal["PENDING", "PUBLISHED", "SUCCESS", "FAILED", "ERROR", "TIMEOUT"]
 # INT01-R1: terminal states of the command state machine. Once terminal, a command never changes status again.
 TERMINAL_COMMAND_STATUSES: tuple[str, ...] = ("SUCCESS", "FAILED", "ERROR", "TIMEOUT")
@@ -53,6 +53,21 @@ class UpdateThresholdsPayload(BaseModel):
     expiresAt: str | None = Field(
         default=None,
         description="INT01-R1: ISO-8601 UTC deadline. A device/simulator with a synchronized clock MUST NOT execute after it.",
+    )
+
+
+class ProvisionDevicePayload(BaseModel):
+    """Canonical V1 PROVISION_DEVICE command payload published to ESP32."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    commandId: str = Field(..., description="Unique UUID string identifying this command")
+    action: Literal["PROVISION_DEVICE"] = "PROVISION_DEVICE"
+    farmId: str = Field(..., min_length=1, max_length=100, description="Authoritative Farm UUID")
+    zoneId: str = Field(..., min_length=1, max_length=100, description="Authoritative Zone UUID")
+    serialNumber: str = Field(..., min_length=1, max_length=100, description="Device serial / node_id")
+    expiresAt: str | None = Field(
+        default=None,
+        description="INT01-R1: ISO-8601 UTC deadline.",
     )
 
 
