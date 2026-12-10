@@ -1,286 +1,322 @@
 """
-Comprehensive Integration Tests for Analytics Data Pipeline.
+Live PostgreSQL Integration Tests for Analytics Service ETL Ingestion & Least-Privilege Boundaries.
 
-Tests:
-1. PG-01 Management Sync: Syncs real dimensions (farms, zones, devices) from management_db.
-2. PG-02 IoT Telemetry Sync: Hourly sample-weighted rollups with NULL preservation.
-3. PG-03 AI Counts Sync: Atomic deduplication ledger & deterministic snapshot materialization.
-4. PG-04 Notification Alerts Sync: Hourly severity rollups.
-5. Idempotent Replay: Re-running pipeline causes zero metric drift or double counting.
-6. Repository End-to-End: Verifies PostgreSQL repository reads synchronized dimensions.
+Aligned with the official Apache NiFi HTTP ETL architecture and PostgreSQL least-privilege roles:
+- PG-00 Least Privilege: Verifies analytics_reader is denied direct cross-DB CONNECT on
+  management_db, iot_db, ai_db, and notification_db (ETL must flow via internal HTTP ingest API).
+- PG-01 Dimension Sync: Ingests farms, zones, and devices via /internal/v1/analytics/ingest/dimensions
+  and verifies dim_farms, dim_zones, and dim_devices in live analytics_db.
+- PG-02 IoT Telemetry Rollup: Ingests telemetry samples via /internal/v1/analytics/ingest/telemetry
+  and verifies sample-weighted hourly rollups + idempotent replay in fact_telemetry_hourly.
+- PG-03 AI Counts Atomic Ledger & Rollup: Ingests count updates via /internal/v1/analytics/ingest/counts
+  and verifies atomic deduplication + exact net change in fact_bird_activity_hourly.
+- PG-04 Alerts Rollup: Ingests alerts via /internal/v1/analytics/ingest/alerts and verifies
+  hourly severity rollups + idempotent replay in fact_alerts_hourly.
+- Repository End-to-End: Verifies PostgreSQLAnalyticsRepository reads synchronized dimensions.
 """
 import os
-from uuid import uuid4
 from datetime import datetime, timedelta, timezone
-import pytest
+from uuid import uuid4
+
 import psycopg
+import pytest
+from fastapi.testclient import TestClient
 from psycopg.conninfo import make_conninfo
 
-from app.domain.enums import PeriodEnum
-from app.pipeline.pipeline_runner import AnalyticsPipelineRunner
+from app.main import app
 from app.repositories.postgresql_repository import PostgreSQLAnalyticsRepository
 
-
-def _resolve_admin_conninfo(dbname: str) -> str:
-    """Helper to connect as admin for seeding/cleaning synthetic test fixtures."""
-    pw = os.getenv("PGPASSWORD")
-    if not pw:
-        raise ValueError("PGPASSWORD must be configured for PostgreSQL pipeline tests.")
-    host = os.getenv("PGHOST", "127.0.0.1")
-    port = int(os.getenv("PGPORT", "5432"))
-    user = os.getenv("PGUSER", "postgres")
-    return make_conninfo(host=host, port=port, user=user, password=pw, dbname=dbname)
+DEMO_FARM_ID = "a18d8eee-cb1a-4b00-b375-d505eb8128d7"
+DEMO_FARM_2_ID = "b29e9fff-dc2b-4c11-b486-e616fc9239e8"
+DEMO_ZONE_1_ID = "7122bcb8-9ce9-46bc-a640-a1060788b809"
+DEMO_ZONE_2_ID = "8233cdc9-adfa-47cd-b751-b2171899c910"
+DEMO_ZONE_3_ID = "9344deda-be0b-48de-c862-c32829a0da21"
+DEMO_OWNER_ID = "d632d08d-2a47-46f0-8798-83fd733024c3"
+DEMO_NODE_1 = "SWC-DEMO-NODE-001"
+DEMO_NODE_2 = "SWC-DEMO-NODE-002"
+TEST_INTERNAL_KEY = "analytics-live-pipeline-test-token"
 
 
 @pytest.fixture(scope="session")
-def pipeline_runner():
-    """Provides pipeline runner connected to local test/official databases."""
-    return AnalyticsPipelineRunner()
+def analytics_db_url() -> str:
+    url = (os.getenv("ANALYTICS_DATABASE_URL") or os.getenv("ANALYTICS_TEST_DATABASE_URL") or "").strip()
+    if not url:
+        raise ValueError("ANALYTICS_DATABASE_URL must be configured for PostgreSQL pipeline tests.")
+    return url
 
 
-def test_pg01_dimension_synchronization(pipeline_runner):
+@pytest.fixture(scope="session")
+def ingest_client(analytics_db_url: str):
+    prev_token = os.environ.get("INTERNAL_SERVICE_TOKEN")
+    prev_db = os.environ.get("ANALYTICS_DATABASE_URL")
+    os.environ["INTERNAL_SERVICE_TOKEN"] = TEST_INTERNAL_KEY
+    os.environ["ANALYTICS_DATABASE_URL"] = analytics_db_url
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        if prev_token is None:
+            os.environ.pop("INTERNAL_SERVICE_TOKEN", None)
+        else:
+            os.environ["INTERNAL_SERVICE_TOKEN"] = prev_token
+        if prev_db is None:
+            os.environ.pop("ANALYTICS_DATABASE_URL", None)
+        else:
+            os.environ["ANALYTICS_DATABASE_URL"] = prev_db
+
+
+def _auth_headers() -> dict[str, str]:
+    return {"X-Internal-Service-Key": TEST_INTERNAL_KEY}
+
+
+@pytest.mark.parametrize("target_db", ["management_db", "iot_db", "ai_db", "notification_db"])
+def test_pg00_least_privilege_denies_cross_db_connect(target_db: str):
     """
-    Validates synchronization of real seeded farms, zones, and devices
-    from management_db to analytics_db.
+    Negative security test: analytics_reader MUST NOT hold direct CONNECT privilege
+    on operational microservice databases (PR #50 least-privilege isolation).
     """
-    counts = pipeline_runner.sync_dimensions()
-    print(f"\n[PG-01 Dimension Sync Result] {counts}")
-    assert counts["farms"] >= 2, f"Expected >= 2 farms, got {counts['farms']}"
-    assert counts["zones"] >= 3, f"Expected >= 3 zones, got {counts['zones']}"
-    assert counts["devices"] >= 2, f"Expected >= 2 devices, got {counts['devices']}"
+    reader_pw = os.getenv("ANALYTICS_READER_PASS", "")
+    if not reader_pw:
+        pytest.skip("ANALYTICS_READER_PASS not configured for cross-DB privilege check")
+    host = os.getenv("PGHOST", "127.0.0.1")
+    port = int(os.getenv("PGPORT", "5432"))
+    reader_user = os.getenv("ANALYTICS_READER_USER", "analytics_reader")
+    conninfo = make_conninfo(host=host, port=port, user=reader_user, password=reader_pw, dbname=target_db)
 
-    # Verify directly in analytics_db
-    with psycopg.connect(pipeline_runner.analytics_db_url) as conn:
+    with pytest.raises(psycopg.OperationalError) as exc:
+        psycopg.connect(conninfo, connect_timeout=5.0)
+    assert "permission denied" in str(exc.value).lower()
+
+
+def test_pg01_dimension_synchronization(ingest_client: TestClient, analytics_db_url: str):
+    """
+    Validates HTTP ETL dimension synchronization (/internal/v1/analytics/ingest/dimensions)
+    persisting farms, zones, and devices into live analytics_db.
+    """
+    payload = {
+        "farms": [
+            {"farm_id": DEMO_FARM_ID, "name": "Nhà yến Demo 01", "owner_id": DEMO_OWNER_ID, "address": "Cần Giờ"},
+            {"farm_id": DEMO_FARM_2_ID, "name": "Nhà yến Demo 02", "owner_id": DEMO_OWNER_ID, "address": "Gò Công"},
+        ],
+        "zones": [
+            {"zone_id": DEMO_ZONE_1_ID, "farm_id": DEMO_FARM_ID, "name": "Tầng 1", "description": "Z1"},
+            {"zone_id": DEMO_ZONE_2_ID, "farm_id": DEMO_FARM_ID, "name": "Tầng 2", "description": "Z2"},
+            {"zone_id": DEMO_ZONE_3_ID, "farm_id": DEMO_FARM_2_ID, "name": "Tầng 1", "description": "Z3"},
+        ],
+        "devices": [
+            {"device_id": DEMO_NODE_1, "farm_id": DEMO_FARM_ID, "zone_id": DEMO_ZONE_1_ID, "status": "ACTIVE"},
+            {"device_id": DEMO_NODE_2, "farm_id": DEMO_FARM_2_ID, "zone_id": DEMO_ZONE_3_ID, "status": "ACTIVE"},
+        ],
+    }
+    resp = ingest_client.post("/internal/v1/analytics/ingest/dimensions", json=payload, headers=_auth_headers())
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["farms_upserted"] >= 2
+    assert body["zones_upserted"] >= 3
+    assert body["devices_upserted"] >= 2
+
+    with psycopg.connect(analytics_db_url) as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM dim_farms;")
-            f_count = cur.fetchone()[0]
-            assert f_count >= 2
-
-            cur.execute("SELECT count(*) FROM dim_zones;")
-            z_count = cur.fetchone()[0]
-            assert z_count >= 3
-
-            cur.execute("SELECT count(*) FROM dim_devices;")
-            d_count = cur.fetchone()[0]
-            assert d_count >= 2
+            cur.execute("SELECT count(*) FROM dim_farms WHERE farm_id IN (%s, %s);", (DEMO_FARM_ID, DEMO_FARM_2_ID))
+            assert cur.fetchone()[0] == 2
+            cur.execute("SELECT count(*) FROM dim_zones WHERE farm_id = %s AND zone_id NOT LIKE '%%:UNASSIGNED';", (DEMO_FARM_ID,))
+            assert cur.fetchone()[0] >= 2
+            cur.execute("SELECT count(*) FROM dim_devices WHERE device_id IN (%s, %s);", (DEMO_NODE_1, DEMO_NODE_2))
+            assert cur.fetchone()[0] == 2
 
 
-def test_pg03_ai_counts_atomic_ledger_and_rollup(pipeline_runner):
+def test_pg03_ai_counts_atomic_ledger_and_rollup(ingest_client: TestClient, analytics_db_url: str):
     """
-    Validates atomic ledger deduplication and deterministic 2-stage rollup.
-    Inserts sample count update and checks ledger, staging, and fact tables.
+    Validates atomic deduplication ledger and deterministic hourly rollup via
+    /internal/v1/analytics/ingest/counts backed by live analytics_db.
     """
     now = datetime.now(timezone.utc)
-    t_bucket = now.replace(minute=0, second=0, microsecond=0)
-    test_cam = "cam-pipeline-test-01"
+    test_cam = f"cam-pipeline-test-{uuid4().hex[:8]}"
     frame_id = 1001
 
-    # Pre-clean staging & fact tables in analytics_db and ai_db
-    with psycopg.connect(pipeline_runner.analytics_db_url) as ana_conn:
-        with ana_conn.cursor() as cur:
-            cur.execute("DELETE FROM fact_bird_activity_hourly WHERE camera_id = %s;", (test_cam,))
-            cur.execute("DELETE FROM stg_count_updates WHERE camera_id = %s;", (test_cam,))
-            cur.execute("DELETE FROM stg_event_dedup_ledger WHERE source_subsystem = 'AI_COUNT';")
-        ana_conn.commit()
+    item = {
+        "farm_id": DEMO_FARM_ID,
+        "zone_id": DEMO_ZONE_1_ID,
+        "camera_id": test_cam,
+        "frame_id": frame_id,
+        "recorded_at": now.isoformat(),
+        "delta_entry": 10,
+        "delta_exit": 4,
+        "is_coverage_healthy": True,
+    }
+    try:
+        r1 = ingest_client.post("/internal/v1/analytics/ingest/counts", json={"items": [item]}, headers=_auth_headers())
+        assert r1.status_code == 200, r1.text
+        assert r1.json()["accepted"] == 1
+        assert r1.json()["duplicates"] == 0
 
-    with psycopg.connect(_resolve_admin_conninfo("ai_db")) as ai_conn:
-        with ai_conn.cursor() as cur:
-            cur.execute("DELETE FROM ai_count_updates WHERE camera_id = %s;", (test_cam,))
-            cur.execute(
-                """
-                INSERT INTO ai_count_updates
-                (camera_id, farm_id, zone_id, frame_id, entry_count, exit_count, net_change, delta_entry, delta_exit, window_started_at, recorded_at)
-                VALUES
-                (%s, 'a18d8eee-cb1a-4b00-b375-d505eb8128d7', '7122bcb8-9ce9-46bc-a640-a1060788b809', %s, 10, 4, 6, 10, 4, %s, %s);
-                """,
-                (test_cam, frame_id, now - timedelta(seconds=10), now),
-            )
-        ai_conn.commit()
+        # Replay identical item — atomic deduplication must prevent double counting
+        r2 = ingest_client.post("/internal/v1/analytics/ingest/counts", json={"items": [item]}, headers=_auth_headers())
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["accepted"] == 0
+        assert r2.json()["duplicates"] == 1
 
-    # 2. Run AI sync 1st time
-    stats1 = pipeline_runner.sync_ai_counts()
-    print(f"\n[PG-03 Run 1] {stats1}")
-    assert stats1["ingested_staging"] >= 1
-    assert stats1["materialized_buckets"] >= 1
-
-    # 3. Run AI sync 2nd time (Replay / Idempotency check)
-    stats2 = pipeline_runner.sync_ai_counts()
-    print(f"[PG-03 Run 2 (Replay)] {stats2}")
-    # Duplicate records must be caught by deduplication ledger
-    assert stats2["deduped"] >= 1
-
-    # 4. Verify fact_bird_activity_hourly has exact net change (10 - 4 = 6)
-    with psycopg.connect(pipeline_runner.analytics_db_url) as ana_conn:
-        with ana_conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT entries, exits, net_change
-                FROM fact_bird_activity_hourly
-                WHERE camera_id = %s;
-                """,
-                (test_cam,),
-            )
-            row = cur.fetchone()
-            assert row is not None
-            assert row[0] == 10
-            assert row[1] == 4
-            assert row[2] == 6
-
-    # 5. Cleanup test event from ai_db and analytics_db
-    with psycopg.connect(_resolve_admin_conninfo("ai_db")) as ai_conn:
-        with ai_conn.cursor() as cur:
-            cur.execute("DELETE FROM ai_count_updates WHERE camera_id = %s;", (test_cam,))
-        ai_conn.commit()
-
-    with psycopg.connect(pipeline_runner.analytics_db_url) as ana_conn:
-        with ana_conn.cursor() as cur:
-            cur.execute("DELETE FROM fact_bird_activity_hourly WHERE camera_id = %s;", (test_cam,))
-            cur.execute("DELETE FROM stg_count_updates WHERE camera_id = %s;", (test_cam,))
-            cur.execute("DELETE FROM stg_event_dedup_ledger WHERE source_subsystem = 'AI_COUNT';")
-        ana_conn.commit()
+        with psycopg.connect(analytics_db_url) as ana_conn:
+            with ana_conn.cursor() as cur:
+                cur.execute(
+                    "SELECT entries, exits, net_change FROM fact_bird_activity_hourly WHERE camera_id = %s;",
+                    (test_cam,),
+                )
+                row = cur.fetchone()
+                assert row is not None
+                assert row[0] == 10
+                assert row[1] == 4
+                assert row[2] == 6
+    finally:
+        with psycopg.connect(analytics_db_url) as ana_conn:
+            with ana_conn.cursor() as cur:
+                cur.execute("DELETE FROM fact_bird_activity_hourly WHERE camera_id = %s;", (test_cam,))
+                cur.execute("DELETE FROM stg_count_updates WHERE camera_id = %s;", (test_cam,))
+            ana_conn.commit()
 
 
-def test_pg02_iot_telemetry_rollup(pipeline_runner):
+def test_pg02_iot_telemetry_rollup(ingest_client: TestClient, analytics_db_url: str):
     """
-    Validates IoT telemetry hourly rollup with sample-weighted averaging.
+    Validates IoT telemetry hourly rollup with sample-weighted averaging and
+    idempotent replay via /internal/v1/analytics/ingest/telemetry.
     """
     now = datetime.now(timezone.utc)
     t_bucket = now.replace(minute=0, second=0, microsecond=0)
-    test_node = "SWC-DEMO-NODE-001"
+    test_node = f"SWC-ACCEPT-{uuid4().hex[:6].upper()}"
 
-    # Pre-clean test records in iot_db and analytics_db
-    with psycopg.connect(_resolve_admin_conninfo("iot_db")) as iot_conn:
-        with iot_conn.cursor() as cur:
-            cur.execute("DELETE FROM iot_telemetry_readings WHERE device_id = %s;", (test_node,))
-        iot_conn.commit()
+    # Ensure device dimension exists for FK integrity
+    dim_resp = ingest_client.post(
+        "/internal/v1/analytics/ingest/dimensions",
+        json={"devices": [{"device_id": test_node, "farm_id": DEMO_FARM_ID, "zone_id": DEMO_ZONE_1_ID, "status": "ACTIVE"}]},
+        headers=_auth_headers(),
+    )
+    assert dim_resp.status_code == 200, dim_resp.text
 
-    with psycopg.connect(pipeline_runner.analytics_db_url) as ana_conn:
-        with ana_conn.cursor() as cur:
-            cur.execute("DELETE FROM fact_telemetry_hourly WHERE device_id = %s;", (test_node,))
-        ana_conn.commit()
+    fp1 = f"fp-tel-{uuid4().hex}"
+    fp2 = f"fp-tel-{uuid4().hex}"
+    items = [
+        {
+            "event_fingerprint": fp1,
+            "farm_id": DEMO_FARM_ID,
+            "zone_id": DEMO_ZONE_1_ID,
+            "device_id": test_node,
+            "recorded_at": t_bucket.isoformat(),
+            "temperature": 28.0,
+            "humidity": 80.0,
+            "lux": 10.0,
+            "co2": 500.0,
+            "audio_rms": 45.0,
+        },
+        {
+            "event_fingerprint": fp2,
+            "farm_id": DEMO_FARM_ID,
+            "zone_id": DEMO_ZONE_1_ID,
+            "device_id": test_node,
+            "recorded_at": (t_bucket + timedelta(seconds=1)).isoformat(),
+            "temperature": 30.0,
+            "humidity": 84.0,
+            "lux": 10.0,
+            "co2": 520.0,
+            "audio_rms": 45.0,
+        },
+    ]
+    try:
+        r1 = ingest_client.post("/internal/v1/analytics/ingest/telemetry", json={"items": items}, headers=_auth_headers())
+        assert r1.status_code == 200, r1.text
+        assert r1.json()["accepted"] == 2
+        assert r1.json()["duplicates"] == 0
 
-    # Seed 2 raw telemetry rows in iot_db
-    with psycopg.connect(_resolve_admin_conninfo("iot_db")) as iot_conn:
-        with iot_conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO iot_telemetry_readings
-                (device_id, farm_id, temperature, humidity, lux, co2, audio_rms, audio_healthy, actuator_misting, actuator_fan, actuator_heater, actuator_alarm, control_mode, received_at)
-                VALUES
-                (%s, 'a18d8eee-cb1a-4b00-b375-d505eb8128d7', 28.0, 80.0, 10.0, 500.0, 45.0, TRUE, FALSE, TRUE, FALSE, FALSE, 'AUTO', %s),
-                (%s, 'a18d8eee-cb1a-4b00-b375-d505eb8128d7', 30.0, 84.0, 10.0, 520.0, 45.0, TRUE, FALSE, TRUE, FALSE, FALSE, 'AUTO', %s);
-                """,
-                (test_node, t_bucket, test_node, t_bucket + timedelta(microseconds=1)),
-            )
-        iot_conn.commit()
+        # Replay identical batch — must be deduplicated with zero drift
+        r2 = ingest_client.post("/internal/v1/analytics/ingest/telemetry", json={"items": items}, headers=_auth_headers())
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["accepted"] == 0
+        assert r2.json()["duplicates"] == 2
 
-    # Run IoT sync
-    stats = pipeline_runner.sync_iot_telemetry()
-    print(f"\n[PG-02 IoT Sync Result] {stats}")
-    assert stats["rollups_updated"] >= 1
-
-    # Verify fact_telemetry_hourly has average temperature = (28.0 + 30.0) / 2 = 29.0
-    with psycopg.connect(pipeline_runner.analytics_db_url) as ana_conn:
-        with ana_conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT avg_temperature, min_temperature, max_temperature, avg_humidity, sample_count
-                FROM fact_telemetry_hourly
-                WHERE device_id = %s AND time_bucket = %s;
-                """,
-                (test_node, t_bucket),
-            )
-            row = cur.fetchone()
-            assert row is not None
-            assert row[0] == 29.0
-            assert row[1] == 28.0
-            assert row[2] == 30.0
-            assert row[3] == 82.0
-            assert row[4] == 2
-
-    # Cleanup iot_db and analytics_db test rows
-    with psycopg.connect(_resolve_admin_conninfo("iot_db")) as iot_conn:
-        with iot_conn.cursor() as cur:
-            cur.execute("DELETE FROM iot_telemetry_readings WHERE device_id = %s;", (test_node,))
-        iot_conn.commit()
-
-    with psycopg.connect(pipeline_runner.analytics_db_url) as ana_conn:
-        with ana_conn.cursor() as cur:
-            cur.execute("DELETE FROM fact_telemetry_hourly WHERE device_id = %s;", (test_node,))
-        ana_conn.commit()
+        with psycopg.connect(analytics_db_url) as ana_conn:
+            with ana_conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT avg_temperature, min_temperature, max_temperature, avg_humidity, sample_count
+                    FROM fact_telemetry_hourly
+                    WHERE device_id = %s AND time_bucket = %s;
+                    """,
+                    (test_node, t_bucket),
+                )
+                row = cur.fetchone()
+                assert row is not None
+                assert float(row[0]) == pytest.approx(29.0)
+                assert float(row[1]) == pytest.approx(28.0)
+                assert float(row[2]) == pytest.approx(30.0)
+                assert float(row[3]) == pytest.approx(82.0)
+                assert row[4] == 2
+    finally:
+        with psycopg.connect(analytics_db_url) as ana_conn:
+            with ana_conn.cursor() as cur:
+                cur.execute("DELETE FROM fact_telemetry_hourly WHERE device_id = %s;", (test_node,))
+                cur.execute("DELETE FROM stg_event_dedup_ledger WHERE event_fingerprint IN (%s, %s);", (fp1, fp2))
+                cur.execute("DELETE FROM dim_devices WHERE device_id = %s;", (test_node,))
+            ana_conn.commit()
 
 
-def test_pg04_alerts_rollup(pipeline_runner):
+def test_pg04_alerts_rollup(ingest_client: TestClient, analytics_db_url: str):
     """
-    Validates operational alerts aggregation into fact_alerts_hourly.
+    Validates operational alerts aggregation and idempotent replay into
+    fact_alerts_hourly via /internal/v1/analytics/ingest/alerts.
     """
     now = datetime.now(timezone.utc)
-    t_alert_id = uuid4()
-    source_event_id = uuid4()
+    t_bucket = now.replace(minute=0, second=0, microsecond=0)
+    fp = f"fp-alert-{uuid4().hex}"
+    item = {
+        "event_fingerprint": fp,
+        "farm_id": DEMO_FARM_ID,
+        "zone_id": DEMO_ZONE_1_ID,
+        "severity": "CRITICAL",
+        "recorded_at": now.isoformat(),
+    }
+    try:
+        r1 = ingest_client.post("/internal/v1/analytics/ingest/alerts", json={"items": [item]}, headers=_auth_headers())
+        assert r1.status_code == 200, r1.text
+        assert r1.json()["accepted"] == 1
+        assert r1.json()["duplicates"] == 0
 
-    # Seed alert in notification_db
-    with psycopg.connect(_resolve_admin_conninfo("notification_db")) as notif_conn:
-        with notif_conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO alerts
-                (id, source_event_id, event_type, source, severity, status, farm_id, zone_id, title, message, created_at, updated_at)
-                VALUES
-                (%s, %s, 'HIGH_TEMPERATURE', 'IOT', 'CRITICAL', 'OPEN', 'a18d8eee-cb1a-4b00-b375-d505eb8128d7', '7122bcb8-9ce9-46bc-a640-a1060788b809', 'Nhiệt độ quá cao', 'Cảnh báo nhiệt độ', %s, %s);
-                """,
-                (t_alert_id, source_event_id, now, now),
-            )
-        notif_conn.commit()
+        r2 = ingest_client.post("/internal/v1/analytics/ingest/alerts", json={"items": [item]}, headers=_auth_headers())
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["accepted"] == 0
+        assert r2.json()["duplicates"] == 1
 
-    # Run Alert sync
-    stats = pipeline_runner.sync_alerts()
-    print(f"\n[PG-04 Alerts Sync Result] {stats}")
-    assert stats["alert_rollups_updated"] >= 1
-
-    # Verify fact_alerts_hourly
-    with psycopg.connect(pipeline_runner.analytics_db_url) as ana_conn:
-        with ana_conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT critical_count, total_count
-                FROM fact_alerts_hourly
-                WHERE farm_id = 'a18d8eee-cb1a-4b00-b375-d505eb8128d7'
-                  AND zone_id = '7122bcb8-9ce9-46bc-a640-a1060788b809';
-                """
-            )
-            row = cur.fetchone()
-            assert row is not None
-            assert row[0] >= 1
-            assert row[1] >= 1
-
-    # Cleanup notification_db and analytics_db
-    with psycopg.connect(_resolve_admin_conninfo("notification_db")) as notif_conn:
-        with notif_conn.cursor() as cur:
-            cur.execute("DELETE FROM alerts WHERE id = %s;", (t_alert_id,))
-        notif_conn.commit()
-
-    with psycopg.connect(pipeline_runner.analytics_db_url) as ana_conn:
-        with ana_conn.cursor() as cur:
-            cur.execute(
-                """
-                DELETE FROM fact_alerts_hourly
-                WHERE farm_id = 'a18d8eee-cb1a-4b00-b375-d505eb8128d7'
-                  AND zone_id = '7122bcb8-9ce9-46bc-a640-a1060788b809'
-                  AND time_bucket >= %s;
-                """,
-                (now - timedelta(hours=1),),
-            )
-        ana_conn.commit()
+        with psycopg.connect(analytics_db_url) as ana_conn:
+            with ana_conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT critical_count, total_count
+                    FROM fact_alerts_hourly
+                    WHERE farm_id = %s AND zone_id = %s AND time_bucket = %s;
+                    """,
+                    (DEMO_FARM_ID, DEMO_ZONE_1_ID, t_bucket),
+                )
+                row = cur.fetchone()
+                assert row is not None
+                assert row[0] >= 1
+                assert row[1] >= 1
+    finally:
+        with psycopg.connect(analytics_db_url) as ana_conn:
+            with ana_conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM fact_alerts_hourly WHERE farm_id = %s AND zone_id = %s AND time_bucket = %s;",
+                    (DEMO_FARM_ID, DEMO_ZONE_1_ID, t_bucket),
+                )
+                cur.execute("DELETE FROM stg_event_dedup_ledger WHERE event_fingerprint = %s;", (fp,))
+            ana_conn.commit()
 
 
 @pytest.mark.anyio
-async def test_repository_e2e_reads_synced_dimensions(pipeline_runner):
+async def test_repository_e2e_reads_synced_dimensions(analytics_db_url: str):
     """
     Verifies that PostgreSQLAnalyticsRepository reads the synchronized dimensions from analytics_db.
     """
-    repo = PostgreSQLAnalyticsRepository(database_url=pipeline_runner.analytics_db_url)
-    meta = await repo.get_farm_metadata("a18d8eee-cb1a-4b00-b375-d505eb8128d7")
+    repo = PostgreSQLAnalyticsRepository(database_url=analytics_db_url)
+    meta = await repo.get_farm_metadata(DEMO_FARM_ID)
     assert meta is not None
-    assert meta["id"] == "a18d8eee-cb1a-4b00-b375-d505eb8128d7"
+    assert meta["id"] == DEMO_FARM_ID
     assert "Nhà yến Demo 01" in meta["name"]
-    assert len(meta["zones"]) == 2
+    assert len(meta["zones"]) >= 2
