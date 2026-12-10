@@ -358,8 +358,8 @@ def test_esp32_firmware_sketch_static_contract_v1_alignment():
 
     source = sketch_path.read_text(encoding="utf-8")
 
-    # 1. Canonical dynamic NVS device ID (WiFiManager) and all 5 MQTT topic builders
-    assert '#define DEFAULT_DEVICE_ID   "SWC-DEMO-NODE-001"' in source
+    # 1. Canonical dynamic NVS device ID (WiFiManager, non-colliding hardware default) and all 5 MQTT topic builders
+    assert '#define DEFAULT_DEVICE_ID   "SWC-HW-NODE-001"' in source
     assert "const char* DEVICE_ID     = wm_device_id;" in source
     assert "void buildTopics()" in source
     for ch in ("telemetry", "heartbeat", "command", "ack", "status"):
@@ -401,9 +401,10 @@ def test_esp32_wifimanager_security_and_offline_auto_contract():
     repo_root = Path(__file__).resolve().parents[3]
     source = (repo_root / "firmware" / "esp32" / "sketch.ino").read_text(encoding="utf-8")
 
-    # NVS config load/save + BOOT-button factory reset
+    # NVS config load/save + BOOT-button runtime portal recovery (preserves swc_cfg provisioning)
     assert 'prefs.begin("swc_wifi"' in source
-    assert "wmTmp.resetSettings();" in source
+    assert "void Task_ButtonMonitor(" in source
+    assert "portalRequested = true;" in source
     assert "#define PIN_RESET_BTN" in source
 
     # Provisioning AP MUST NOT be open (requires WPA2 passphrase)
@@ -411,7 +412,7 @@ def test_esp32_wifimanager_security_and_offline_auto_contract():
     assert 'wm.autoConnect("SwiftletCare_Config", apPass)' in source
 
     # Portal timeout MUST continue offline local AUTO control (no ESP.restart() loop)
-    portal_block = source.split("bool ok = wm.autoConnect", 1)[1].split("int parsedPort", 1)[0]
+    portal_block = source.split("ok = wm.autoConnect", 1)[1].split("int parsedPort", 1)[0]
     portal_code = "\n".join(line for line in portal_block.splitlines() if not line.strip().startswith("//"))
     assert "ESP.restart()" not in portal_code
     assert "OFFLINE LOCAL AUTO" in portal_code
@@ -420,6 +421,6 @@ def test_esp32_wifimanager_security_and_offline_auto_contract():
     assert '#define DEFAULT_MQTT_PASS   ""' in source
     assert "Serial.println(wm_mqtt_pass)" not in source
 
-    # Explicit warning if port 8883 is configured on plain WiFiClient (NOT TLS)
-    assert "Port 8883 configured on plain WiFiClient: NOT TLS" in source
+    # Hard TLS enforcement: refuse plaintext on port 8883 or untrusted non-LAN hosts (no downgrade)
+    assert "if (!wm_mqtt_tls && (wm_mqtt_port == 8883 || !isTrustedLanHost(wm_mqtt_host)))" in source
 
