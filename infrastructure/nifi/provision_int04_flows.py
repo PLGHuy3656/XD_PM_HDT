@@ -99,13 +99,25 @@ def sanitize_snapshot(obj):
     return obj
 
 
+def configure_auth_headers(client: httpx.Client, token: str) -> None:
+    """Attach Bearer auth and NiFi's double-submit CSRF header when issued."""
+    headers = {"Authorization": f"Bearer {token}"}
+    csrf_token = (
+        client.cookies.get("__Secure-Request-Token")
+        or client.cookies.get("Request-Token")
+    )
+    if csrf_token:
+        headers["Request-Token"] = csrf_token
+    client.headers.update(headers)
+
+
 def main() -> int:
     if not INTERNAL_KEY:
         raise RuntimeError("INTERNAL_SERVICE_TOKEN env var is required")
 
     with httpx.Client(verify=False, timeout=20.0) as client:
         token = get_token(client)
-        client.headers.update({"Authorization": f"Bearer {token}"})
+        configure_auth_headers(client, token)
 
         root = client.get(f"{NIFI_API}/flow/process-groups/root").json()
         root_id = root["processGroupFlow"]["id"]
