@@ -58,6 +58,11 @@ SUPPORTED_EVENT_TYPES = {
 }
 SUPPORTED_CANONICAL_VERSIONS = {"1.0"}
 MANAGEMENT_PRODUCER = "management-service"
+# AI biological/predator threat events belong to Farm Owner only (Technicians handle IoT/hardware alerts)
+OWNER_ONLY_FARM_EVENT_TYPES = frozenset({
+    "ai.predator.detected",
+    "ai.threat.detected",
+})
 MAX_RETRY_COUNT = 3
 RETRY_DELAY_MS = 5000
 MAX_DELIVERY_ATTEMPTS = 5
@@ -106,8 +111,12 @@ def _sanitize_payload_data(raw: dict[str, Any]) -> dict[str, Any]:
     return clean
 
 
-async def resolve_farm_recipients(farm_id: str) -> list[str]:
-    """Resolve authorized recipient user UUIDs for a farm from Management Service."""
+async def resolve_farm_recipients(farm_id: str, *, include_technicians: bool = True) -> list[str]:
+    """Resolve authorized recipient user UUIDs for a farm from Management Service.
+
+    When include_technicians is False (e.g., AI predator threats), only the farm owner
+    is returned so technicians are not notified of non-technical biological events.
+    """
     if not farm_id or not settings.management_service_url:
         return []
     url = f"{settings.management_service_url.rstrip('/')}/internal/v1/farms/{farm_id}/recipients"
@@ -123,10 +132,13 @@ async def resolve_farm_recipients(farm_id: str) -> list[str]:
             return []
         body = resp.json()
         # Management contract (InternalFarmRecipientsResponse): owner_id + technician_ids
-        # (technician ids are user ids). Legacy shapes are still accepted.
-        raw_ids = body.get("recipient_user_ids") or body.get("recipients") or []
-        if not raw_ids:
-            raw_ids = ([body.get("owner_id")] if body.get("owner_id") else []) + list(body.get("technician_ids") or [])
+        # (technician ids are user ids). Legacy shapes are still accepted when technicians are included.
+        if not include_technicians:
+            raw_ids = [body.get("owner_id")] if body.get("owner_id") else []
+        else:
+            raw_ids = body.get("recipient_user_ids") or body.get("recipients") or []
+            if not raw_ids:
+                raw_ids = ([body.get("owner_id")] if body.get("owner_id") else []) + list(body.get("technician_ids") or [])
         valid: list[str] = []
         for item in raw_ids:
             uid = item.get("user_id") or item.get("id") if isinstance(item, dict) else item
@@ -224,7 +236,12 @@ async def adapt_incoming_event(event: dict) -> dict | None:
             recipients = []  # management events without a trusted explicit list are not fanned out
         else:
             farm_id = payload.get("farmId") or payload.get("farm_id")
-            recipients = await resolve_farm_recipients(str(farm_id)) if farm_id else []
+            include_technicians = str(event_type) not in OWNER_ONLY_FARM_EVENT_TYPES
+            recipients = (
+                await resolve_farm_recipients(str(farm_id), include_technicians=include_technicians)
+                if farm_id
+                else []
+            )
 
         if not recipients:
             logger.warning(
