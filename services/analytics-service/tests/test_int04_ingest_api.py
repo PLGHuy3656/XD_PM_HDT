@@ -147,7 +147,8 @@ def test_ingest_telemetry_deduplicates_duplicate_item(monkeypatch):
 
 def test_ingest_counts_deduplicates_and_rolls_up(monkeypatch):
     monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "int04-secret-token")
-    cur = _FakeCursor(fetchone_results=[(101,), None])
+    # For each item: dim_zones ownership check returns ('farm-1',), then stg_count_updates RETURNING returns (101,) / None
+    cur = _FakeCursor(fetchone_results=[("farm-1",), (101,), ("farm-1",), None])
     conn = _FakeConnection(cur)
 
     payload = {
@@ -182,7 +183,7 @@ def test_ingest_counts_deduplicates_and_rolls_up(monkeypatch):
 
     assert resp.status_code == 200
     assert resp.json() == {"status": "ok", "accepted": 1, "duplicates": 1}
-    assert len(cur.executed) == 3
+    assert len(cur.executed) == 5
 
 
 def test_ingest_alerts_maps_severity_and_handles_fk_violation(monkeypatch):
@@ -212,3 +213,127 @@ def test_ingest_alerts_maps_severity_and_handles_fk_violation(monkeypatch):
 
     assert resp.status_code == 422
     assert resp.json()["detail"]["code"] == "DIMENSION_NOT_FOUND"
+
+
+def test_ingest_counts_resolves_farm_level_unassigned_zone_sentinel(monkeypatch):
+    monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "int04-secret-token")
+    # 1. dim_devices lookup returns (farm_id, None) for farm-level entrance camera
+    # 2. stg_count_updates RETURNING staging_id returns (201,)
+    cur = _FakeCursor(fetchone_results=[("farm-1", None), (201,)])
+    conn = _FakeConnection(cur)
+
+    payload = {
+        "items": [
+            {
+                "farm_id": "farm-1",
+                "zone_id": "UNASSIGNED",
+                "camera_id": "CAM-01",
+                "frame_id": 55,
+                "recorded_at": "2026-12-06T09:17:12.826Z",
+                "delta_entry": 1,
+                "delta_exit": 0,
+                "is_coverage_healthy": True,
+            }
+        ]
+    }
+
+    with patch.object(ingest_module, "_connect", return_value=conn):
+        resp = client.post(
+            "/internal/v1/analytics/ingest/counts",
+            headers={"X-Internal-Service-Key": "int04-secret-token"},
+            json=payload,
+        )
+
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok", "accepted": 1, "duplicates": 0}
+    # dim_devices lookup + dim_zones sentinel upsert + stg_count_updates + fact_bird_activity_hourly
+    assert len(cur.executed) == 4
+    sentinel_sql, sentinel_params = cur.executed[1]
+    assert "INSERT INTO dim_zones" in sentinel_sql
+    assert sentinel_params == ("farm-1:UNASSIGNED", "farm-1")
+
+
+def test_ingest_counts_rejects_unmapped_farm_with_422(monkeypatch):
+    monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "int04-secret-token")
+    cur = _FakeCursor(raise_on_execute=psycopg.errors.ForeignKeyViolation("missing dim_farms"))
+    conn = _FakeConnection(cur)
+
+    payload = {
+        "items": [
+            {
+                "farm_id": "missing-farm",
+                "zone_id": "UNASSIGNED",
+                "camera_id": "CAM-99",
+                "frame_id": 1,
+                "recorded_at": "2026-12-06T09:17:12.826Z",
+                "delta_entry": 1,
+                "delta_exit": 0,
+            }
+        ]
+    }
+
+    with patch.object(ingest_module, "_connect", return_value=conn):
+        resp = client.post(
+            "/internal/v1/analytics/ingest/counts",
+            headers={"X-Internal-Service-Key": "int04-secret-token"},
+            json=payload,
+        )
+
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["code"] == "DIMENSION_NOT_FOUND"
+
+
+def test_ingest_counts_rejects_cross_farm_zone_and_sentinel_with_422(monkeypatch):
+    monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", "int04-secret-token")
+
+    # 1. Farm A with Farm B real zone
+    cur1 = _FakeCursor(fetchone_results=[("farm-b",)])
+    conn1 = _FakeConnection(cur1)
+    with patch.object(ingest_module, "_connect", return_value=conn1):
+        r1 = client.post(
+            "/internal/v1/analytics/ingest/counts",
+            headers={"X-Internal-Service-Key": "int04-secret-token"},
+            json={
+                "items": [
+                    {
+                        "farm_id": "farm-a",
+                        "zone_id": "zone-of-farm-b",
+                        "camera_id": "CAM-01",
+                        "frame_id": 10,
+                        "recorded_at": "2026-12-06T09:17:12Z",
+                        "delta_entry": 1,
+                        "delta_exit": 0,
+                    }
+                ]
+            },
+        )
+    assert r1.status_code == 422
+    assert r1.json()["detail"]["code"] == "CROSS_FARM_ZONE_MISMATCH"
+    assert conn1.committed is False
+
+    # 2. Farm A with Farm B UNASSIGNED sentinel
+    cur2 = _FakeCursor(fetchone_results=[("farm-b",)])
+    conn2 = _FakeConnection(cur2)
+    with patch.object(ingest_module, "_connect", return_value=conn2):
+        r2 = client.post(
+            "/internal/v1/analytics/ingest/counts",
+            headers={"X-Internal-Service-Key": "int04-secret-token"},
+            json={
+                "items": [
+                    {
+                        "farm_id": "farm-a",
+                        "zone_id": "farm-b:UNASSIGNED",
+                        "camera_id": "CAM-01",
+                        "frame_id": 11,
+                        "recorded_at": "2026-12-06T09:17:13Z",
+                        "delta_entry": 1,
+                        "delta_exit": 0,
+                    }
+                ]
+            },
+        )
+    assert r2.status_code == 422
+    assert r2.json()["detail"]["code"] == "CROSS_FARM_ZONE_MISMATCH"
+    assert conn2.committed is False
+
+

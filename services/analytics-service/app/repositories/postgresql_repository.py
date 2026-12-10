@@ -127,7 +127,7 @@ class PostgreSQLAnalyticsRepository(IAnalyticsRepository):
                     return None
 
                 cur.execute(
-                    "SELECT zone_id, name FROM dim_zones WHERE farm_id = %s ORDER BY name ASC;",
+                    "SELECT zone_id, name FROM dim_zones WHERE farm_id = %s AND zone_id NOT LIKE '%%:UNASSIGNED' ORDER BY name ASC;",
                     (farm_id,),
                 )
                 zones_rows = cur.fetchall()
@@ -228,7 +228,7 @@ class PostgreSQLAnalyticsRepository(IAnalyticsRepository):
                         AND f.farm_id = %s
                         AND f.time_bucket >= %s
                         AND f.time_bucket <= %s
-                    WHERE z.farm_id = %s
+                    WHERE z.farm_id = %s AND z.zone_id NOT LIKE '%%:UNASSIGNED'
                     GROUP BY z.zone_id, z.name
                     ORDER BY z.name ASC;
                     """,
