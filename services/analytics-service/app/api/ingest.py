@@ -444,6 +444,46 @@ def ingest_counts(payload: CountIngestRequest) -> BatchIngestResponse:
                             if dim_row[1] and (not resolved_zone_id or resolved_zone_id.upper() == "UNASSIGNED"):
                                 resolved_zone_id = str(dim_row[1])
 
+                    if (
+                        resolved_farm_id
+                        and resolved_farm_id.upper() != "UNASSIGNED"
+                        and (not resolved_zone_id or resolved_zone_id.upper() == "UNASSIGNED")
+                    ):
+                        # Farm-level camera (no assigned zone): use deterministic farm-scoped
+                        # unassigned zone sentinel while preserving dim_farms FK validation.
+                        resolved_zone_id = f"{resolved_farm_id}:UNASSIGNED"
+                        cur.execute(
+                            """
+                            INSERT INTO dim_zones (zone_id, farm_id, name, description, synced_at)
+                            VALUES (%s, %s, 'Unassigned', 'Farm-level unassigned zone sentinel', CURRENT_TIMESTAMP)
+                            ON CONFLICT (zone_id) DO NOTHING;
+                            """,
+                            (resolved_zone_id, resolved_farm_id),
+                        )
+                    else:
+                        # Enforce farm-zone ownership so cross-farm zones or sentinels are rejected atomically.
+                        cur.execute(
+                            "SELECT farm_id FROM dim_zones WHERE zone_id = %s;",
+                            (resolved_zone_id,),
+                        )
+                        zone_row = cur.fetchone()
+                        if zone_row is None:
+                            raise HTTPException(
+                                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail={
+                                    "code": "DIMENSION_NOT_FOUND",
+                                    "message": "Referenced farm/zone dimension missing. Sync /dimensions first.",
+                                },
+                            )
+                        if str(zone_row[0]) != str(resolved_farm_id):
+                            raise HTTPException(
+                                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail={
+                                    "code": "CROSS_FARM_ZONE_MISMATCH",
+                                    "message": "Referenced zone does not belong to the specified farm.",
+                                },
+                            )
+
                     cur.execute(
                         """
                         INSERT INTO stg_count_updates (
