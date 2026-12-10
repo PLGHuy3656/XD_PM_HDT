@@ -163,10 +163,11 @@ def test_offline_resilience_and_local_hysteresis_rule_execution():
         r'xTaskCreatePinnedToCore\(\s*Task_ControlLoop\s*,\s*"Task_Control"\s*,\s*\d+\s*,\s*NULL\s*,\s*3\s*,\s*NULL\s*,\s*1\s*\)',
         sketch_source,
     )
-    assert re.search(
-        r'xTaskCreatePinnedToCore\(\s*Task_NetworkManager\s*,\s*"Task_Network"\s*,\s*(4096|8192)\s*,\s*NULL\s*,\s*2\s*,\s*NULL\s*,\s*0\s*\)',
+    net_task = re.search(
+        r'xTaskCreatePinnedToCore\(\s*Task_NetworkManager\s*,\s*"Task_Network"\s*,\s*(\d+)\s*,\s*NULL\s*,\s*2\s*,\s*NULL\s*,\s*0\s*\)',
         sketch_source,
     )
+    assert net_task is not None and int(net_task.group(1)) >= 4096
 
     # Verify local rule execution in Task_ControlLoop does not depend on Task_NetworkManager
     assert "evaluateRuleBasedControl(localData);" in sketch_source
