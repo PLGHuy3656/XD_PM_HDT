@@ -203,10 +203,45 @@ def test_register_installation_rejects_zone_from_different_farm(
     create.assert_not_called()
 
 
+def _verified_provisioning_report(installation):
+    from app.repositories.technician_installation_repository import compute_provisioning_revision
+
+    cmd_id = "cmd-prov-verified-001"
+    rev = compute_provisioning_revision(
+        farm_id=installation["farm_id"],
+        zone_id=installation["zone_id"],
+        node_id=installation["node_id"],
+        configuration=installation["configuration"],
+    )
+    report = {
+        "provisioning": {
+            "command_id": cmd_id,
+            "revision": rev,
+            "status": "PUBLISHED",
+        }
+    }
+    cmd_status_resp = (
+        True,
+        {
+            "commandId": cmd_id,
+            "deviceId": str(installation["node_id"]),
+            "action": "PROVISION_DEVICE",
+            "status": "SUCCESS",
+            "ackStatus": "SUCCESS",
+            "ackMessage": "Applied",
+            "acknowledgedAt": datetime.now(timezone.utc).isoformat(),
+        },
+        None,
+    )
+    return report, cmd_status_resp
+
+
 def test_validation_records_failed_connectivity_and_does_not_pass_handover():
     installation = _installation_response(
         configuration={"sensors": ["temperature"]},
     )
+    prov_report, cmd_status_resp = _verified_provisioning_report(installation)
+    installation["validation_report"] = prov_report
     saved = _installation_response(
         configuration={"sensors": ["temperature"]},
         validation_report={"passed": False},
@@ -217,6 +252,11 @@ def test_validation_records_failed_connectivity_and_does_not_pass_handover():
             routes.legacy_iot_adapter,
             "get_devices_runtime_state",
             return_value={},
+        ),
+        patch.object(
+            routes.legacy_iot_adapter,
+            "get_command_status",
+            return_value=cmd_status_resp,
         ),
         patch.object(
             routes.technician_installation_repository,
@@ -231,6 +271,7 @@ def test_validation_records_failed_connectivity_and_does_not_pass_handover():
 
     assert result.passed is False
     assert result.checks.connectivity is False
+    assert result.checks.provision_ack is True
     assert result.failure_reasons == ["connectivity"]
     assert save_report.call_args.kwargs["passed"] is False
 
@@ -239,6 +280,8 @@ def test_validation_passes_when_device_is_connected_and_persists_result():
     installation = _installation_response(
         configuration={"sensors": ["temperature"]},
     )
+    prov_report, cmd_status_resp = _verified_provisioning_report(installation)
+    installation["validation_report"] = prov_report
     saved = _installation_response(
         status="VALIDATED",
         configuration={"sensors": ["temperature"]},
@@ -250,6 +293,11 @@ def test_validation_passes_when_device_is_connected_and_persists_result():
             routes.legacy_iot_adapter,
             "get_devices_runtime_state",
             return_value={str(DEVICE_ID): {"recorded_at": datetime.now(timezone.utc)}},
+        ),
+        patch.object(
+            routes.legacy_iot_adapter,
+            "get_command_status",
+            return_value=cmd_status_resp,
         ),
         patch.object(
             routes.technician_installation_repository,
@@ -264,6 +312,7 @@ def test_validation_passes_when_device_is_connected_and_persists_result():
 
     assert result.passed is True
     assert result.checks.connectivity is True
+    assert result.checks.provision_ack is True
     assert result.failure_reasons == []
     assert save_report.call_args.kwargs["passed"] is True
 
