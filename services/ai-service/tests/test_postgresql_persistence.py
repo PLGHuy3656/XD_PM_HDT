@@ -367,8 +367,9 @@ def test_c1_and_d1_per_frame_detection_and_camera_status_are_never_persisted_to_
     assert cam_status is not None
     assert cam_status.processedFrames == 6
 
-    # 2. Inspect PostgreSQL tables: ONLY ai_count_updates and ai_events exist;
-    #    NO table stores per-frame DetectionResult or CameraRuntimeStatus!
+    # 2. Inspect PostgreSQL tables: ONLY the 4 canonical AI tables exist (including
+    #    ai_camera_sessions from migration 002); NO table stores per-frame
+    #    DetectionResult or CameraRuntimeStatus!
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -381,6 +382,22 @@ def test_c1_and_d1_per_frame_detection_and_camera_status_are_never_persisted_to_
             )
             tables = [r[0] for r in cur.fetchall()]
             cur.execute(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = 'ai_camera_sessions'
+                """
+            )
+            session_cols = {r[0] for r in cur.fetchall()}
+            cur.execute(
+                """
+                SELECT conname
+                FROM pg_constraint
+                WHERE conrelid = 'ai_camera_sessions'::regclass AND contype = 'c'
+                """
+            )
+            session_checks = {r[0] for r in cur.fetchall()}
+            cur.execute(
                 "SELECT COUNT(*) FROM ai_count_updates WHERE camera_id = %s",
                 ("CAM-EPHEMERAL-01",),
             )
@@ -391,7 +408,24 @@ def test_c1_and_d1_per_frame_detection_and_camera_status_are_never_persisted_to_
             )
             event_rows = cur.fetchone()[0]
 
-    assert tables == ["ai_count_updates", "ai_events", "schema_migrations"]
+    assert tables == ["ai_camera_sessions", "ai_count_updates", "ai_events", "schema_migrations"]
+    assert {
+        "session_id",
+        "camera_id",
+        "farm_id",
+        "zone_id",
+        "source_mode",
+        "is_demo",
+        "status",
+        "processed_frames",
+        "started_at",
+        "ended_at",
+    }.issubset(session_cols)
+    assert {
+        "ai_camera_sessions_processed_frames_check",
+        "ai_camera_sessions_source_mode_check",
+        "ai_camera_sessions_status_check",
+    }.issubset(session_checks)
     assert count_rows == 2  # initial window frame + 1 crossing frame (not 6 frames!)
     assert event_rows == 1  # 1 confirmed predator event
 
@@ -530,13 +564,27 @@ def test_g1_zero_cross_service_fks_and_least_privilege_role_in_ai_db():
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT constraint_name, table_name
-                FROM information_schema.table_constraints
-                WHERE constraint_type = 'FOREIGN KEY'
-                  AND table_schema = 'public'
+                SELECT tc.constraint_name, tc.table_name, ccu.table_name AS referenced_table
+                FROM information_schema.table_constraints tc
+                JOIN information_schema.constraint_column_usage ccu
+                  ON tc.constraint_name = ccu.constraint_name
+                 AND tc.table_schema = ccu.table_schema
+                WHERE tc.constraint_type = 'FOREIGN KEY'
+                  AND tc.table_schema = 'public'
+                ORDER BY tc.constraint_name
                 """
             )
             fks = cur.fetchall()
+
+            cur.execute(
+                """
+                SELECT tablename, tableowner
+                FROM pg_tables
+                WHERE schemaname = 'public'
+                ORDER BY tablename
+                """
+            )
+            owners = cur.fetchall()
 
             cur.execute(
                 """
@@ -547,7 +595,17 @@ def test_g1_zero_cross_service_fks_and_least_privilege_role_in_ai_db():
             )
             role_info = cur.fetchone()
 
-    assert fks == [], f"Expected 0 foreign keys in ai_db, found: {fks}"
+    # Only intra-service FKs referencing ai_camera_sessions are allowed; zero cross-service FKs
+    assert fks == [
+        ("ai_count_updates_session_id_fkey", "ai_count_updates", "ai_camera_sessions"),
+        ("ai_events_session_id_fkey", "ai_events", "ai_camera_sessions"),
+    ], f"Unexpected foreign keys in ai_db: {fks}"
+    assert owners == [
+        ("ai_camera_sessions", "ai_user"),
+        ("ai_count_updates", "ai_user"),
+        ("ai_events", "ai_user"),
+        ("schema_migrations", "ai_user"),
+    ]
     assert role_info is not None
     assert role_info[0] == "ai_db"
     assert role_info[1] == "ai_user"
